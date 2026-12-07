@@ -58,7 +58,8 @@ import numpy as np
 
 from . import _kernels
 from .advect import (_check_dt, _exited, _field_args, _plan_steps,
-                     _sample_uv_numpy, _step_numpy, resolve_backend)
+                     _sample_uv_numpy, _start_time, _step_numpy,
+                     resolve_backend)
 from .fields import VelocityField
 from .ftle import seed_grid
 from .result import LCSResult
@@ -67,7 +68,7 @@ __all__ = ["trajectory_diagnostics_field", "lagrangian_descriptor_field",
            "track_diagnostics"]
 
 
-def _accumulate(field, cx, cy, t, dt, integrator, backend, p_norm):
+def _accumulate(field, cx, cy, t, dt, integrator, backend, p_norm, t0):
     """Advect seeds and accumulate the single-trajectory sums.
 
     Returns an (8, n) array: speed at start, speed at end,
@@ -82,18 +83,18 @@ def _accumulate(field, cx, cy, t, dt, integrator, backend, p_norm):
     n_steps, sdt = _plan_steps(t, dt, field)
     args = _field_args(field)
     if backend == "numba":
-        return _kernels.traj_diag_kernel(*args, cx, cy, sdt, n_steps,
+        return _kernels.traj_diag_kernel(*args, cx, cy, t0, sdt, n_steps,
                                          use_rk4, float(p_norm))
     adt = abs(sdt)
     out = np.zeros((8, cx.size))
     px, py = cx.copy(), cy.copy()
-    ua, va = _sample_uv_numpy(*args, px, py)
+    ua, va = _sample_uv_numpy(*args, px, py, t0)
     sa = np.hypot(ua, va)
     la = np.abs(ua) ** p_norm + np.abs(va) ** p_norm
     out[0] = sa
-    for _ in range(n_steps):
-        px, py = _step_numpy(*args, px, py, sdt, use_rk4)
-        ub, vb = _sample_uv_numpy(*args, px, py)
+    for s in range(n_steps):
+        px, py = _step_numpy(*args, px, py, t0 + s * sdt, sdt, use_rk4)
+        ub, vb = _sample_uv_numpy(*args, px, py, t0 + (s + 1) * sdt)
         sb = np.hypot(ub, vb)
         lb = np.abs(ub) ** p_norm + np.abs(vb) ** p_norm
         moving = (sa > 0.0) & (sb > 0.0)
@@ -126,7 +127,8 @@ def trajectory_diagnostics_field(field: VelocityField,
                                  res: float | None = None,
                                  margin: float = 0.0,
                                  integrator: str = "rk4",
-                                 backend: str = "auto") -> dict:
+                                 backend: str = "auto",
+                                 t0: float | None = None) -> dict:
     """TSE, TSE_bar and TRA_bar over a uniform seed grid.
 
     Parameters
@@ -137,7 +139,7 @@ def trajectory_diagnostics_field(field: VelocityField,
     dt : float, optional
         Time step, also the trajectory sampling interval; default
         ``field.cfl_dt()`` (half a grid cell per step).
-    res, margin, integrator, backend
+    res, margin, integrator, backend, t0
         As in :func:`lcs2d.ftle_field`.
 
     Returns
@@ -153,17 +155,20 @@ def trajectory_diagnostics_field(field: VelocityField,
     t = float(t)
     res, sx, sy, cx, cy = _seeds(field, res, margin)
     dt = _check_dt(dt, field)
-    acc = _accumulate(field, cx, cy, t, dt, integrator, backend, 1.0)
+    t0 = _start_time(field, t0, t)
+    acc = _accumulate(field, cx, cy, t, dt, integrator, backend, 1.0, t0)
     span = abs(t)
     with np.errstate(divide="ignore", invalid="ignore"):
         tse = np.log(acc[1] / acc[0]) / span
     tse[~((acc[0] > 0.0) & (acc[1] > 0.0))] = np.nan
-    exited = _exited(field, acc[6], acc[7], dt, t)
+    exited = _exited(field, acc[6], acc[7], dt, t, t0 + t)
     shape = (sy.size, sx.size)
     params = {"t": t, "dt": dt, "res": res, "margin": margin,
               "integrator": integrator,
               "direction": "forward" if t > 0 else "backward",
               "n_exited": int(exited.sum())}
+    if not field.is_steady:
+        params["t0"] = t0
     extra = {"exited": exited.reshape(shape)}
     out = {}
     for kind, vals in (("tse", tse), ("tse_bar", acc[2] / span),
@@ -182,7 +187,8 @@ def lagrangian_descriptor_field(field: VelocityField,
                                 res: float | None = None,
                                 margin: float = 0.0,
                                 integrator: str = "rk4",
-                                backend: str = "auto") -> LCSResult:
+                                backend: str = "auto",
+                                t0: float | None = None) -> LCSResult:
     """Lagrangian descriptor M over a uniform seed grid.
 
     Parameters
@@ -198,6 +204,10 @@ def lagrangian_descriptor_field(field: VelocityField,
         stable manifolds), ``"backward"`` over ``[-tau, 0]`` (unstable
         manifolds), ``"both"`` adds the two (the usual choice, showing
         both families).
+    t0 : float, optional
+        Time the windows meet (unsteady fields).  Default: the start of
+        the recording for "forward", its end for "backward", and its
+        middle for "both".
 
     Returns
     -------
@@ -219,6 +229,10 @@ def lagrangian_descriptor_field(field: VelocityField,
                          "'both', 'forward' or 'backward'")
     res, sx, sy, cx, cy = _seeds(field, res, margin)
     dt = _check_dt(dt, field)
+    if t0 is None and not field.is_steady:
+        t_first, t_last = field.t_range
+        t0 = {"forward": t_first, "backward": t_last,
+              "both": 0.5 * (t_first + t_last)}[direction]
     row = 4 if p is None else 5
     signs = {"forward": (1.0,), "backward": (-1.0,),
              "both": (1.0, -1.0)}[direction]
@@ -226,10 +240,12 @@ def lagrangian_descriptor_field(field: VelocityField,
     parts = {}
     exited = np.zeros(cx.size, dtype=bool)
     for sign in signs:
+        start = _start_time(field, t0, sign * tau)
         acc = _accumulate(field, cx, cy, sign * tau, dt, integrator,
-                          backend, 1.0 if p is None else p)
+                          backend, 1.0 if p is None else p, start)
         parts["forward" if sign > 0 else "backward"] = acc[row]
-        exited |= _exited(field, acc[6], acc[7], dt, sign)
+        exited |= _exited(field, acc[6], acc[7], dt, sign,
+                          start + sign * tau)
     total = sum(parts.values())
     extra = {"exited": exited.reshape(shape)}
     if len(parts) == 2:
@@ -238,6 +254,8 @@ def lagrangian_descriptor_field(field: VelocityField,
               "direction": direction, "dt": dt, "res": res,
               "margin": margin, "integrator": integrator,
               "n_exited": int(exited.sum())}
+    if not field.is_steady:
+        params["t0"] = start
     return LCSResult(kind="ld", x=sx, y=sy, values=total.reshape(shape),
                      params=params, extra=extra)
 

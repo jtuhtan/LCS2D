@@ -1,7 +1,9 @@
 """Velocity-field container and analytic test fields.
 
 A :class:`VelocityField` holds a steady 2D velocity field sampled on a
-regular (uniformly spaced) grid.  All LCS computations in this package
+regular (uniformly spaced) grid; an :class:`UnsteadyField` holds a
+time series of such frames, uniformly spaced in time, and is sampled
+linearly in time between them.  All LCS computations in this package
 sample the field with bilinear interpolation, so the grid must be
 regular; scattered data is first resampled onto a grid (see
 :func:`lcs2d.io.load_field` and :meth:`VelocityField.from_scattered`).
@@ -25,7 +27,8 @@ from dataclasses import dataclass, field as dataclass_field
 
 import numpy as np
 
-__all__ = ["VelocityField", "double_gyre", "coastal_bay"]
+__all__ = ["VelocityField", "UnsteadyField", "double_gyre",
+           "unsteady_double_gyre", "coastal_bay"]
 
 
 def _check_uniform(coord: np.ndarray, name: str) -> float:
@@ -84,6 +87,8 @@ class VelocityField:
         if self.n_masked:
             self.u[bad] = 0.0
             self.v[bad] = 0.0
+
+    is_steady = True
 
     # -- basic geometry -------------------------------------------------
     @property
@@ -228,6 +233,185 @@ class VelocityField:
         return "\n".join(lines)
 
 
+@dataclass
+class UnsteadyField:
+    """A time-dependent 2D velocity field: frames on a regular grid.
+
+    Velocity is bilinear in space and linear in time between frames,
+    the usual reading of PIV recordings and model output.
+
+    Parameters
+    ----------
+    x, y : ndarray
+        Grid coordinates, shapes ``(nx,)`` and ``(ny,)``.
+    t : ndarray
+        Frame times, shape ``(nt,)``, at least 2, strictly increasing
+        and uniformly spaced.
+    u, v : ndarray
+        Velocity components, shape ``(nt, ny, nx)``.  ``NaN`` marks
+        no-flow nodes and may differ from frame to frame (e.g. a shore
+        that wets and dries).
+    name : str
+        Free-form label.
+    time_bounds : {"raise", "hold"}
+        What happens when an integration needs times outside
+        ``[t[0], t[-1]]``: ``"raise"`` (default) refuses with an error,
+        ``"hold"`` freezes the first or last frame there.
+    """
+
+    x: np.ndarray
+    y: np.ndarray
+    t: np.ndarray
+    u: np.ndarray
+    v: np.ndarray
+    name: str = "unsteady field"
+    time_bounds: str = "raise"
+    n_masked: int = dataclass_field(default=0, init=False)
+
+    is_steady = False
+
+    def __post_init__(self) -> None:
+        self.x = np.ascontiguousarray(self.x, dtype=np.float64)
+        self.y = np.ascontiguousarray(self.y, dtype=np.float64)
+        self.t = np.ascontiguousarray(self.t, dtype=np.float64)
+        self.u = np.ascontiguousarray(self.u, dtype=np.float64)
+        self.v = np.ascontiguousarray(self.v, dtype=np.float64)
+        self._dx = _check_uniform(self.x, "x")
+        self._dy = _check_uniform(self.y, "y")
+        self._fdt = _check_uniform(self.t, "t")
+        expected = (self.t.size, self.y.size, self.x.size)
+        if self.u.shape != expected or self.v.shape != expected:
+            raise ValueError(
+                f"u and v must have shape (nt, ny, nx) = {expected}; "
+                f"got u {self.u.shape}, v {self.v.shape}")
+        if self.time_bounds not in ("raise", "hold"):
+            raise ValueError(f"time_bounds must be 'raise' or 'hold', "
+                             f"got {self.time_bounds!r}")
+        bad = ~(np.isfinite(self.u) & np.isfinite(self.v))
+        self.n_masked = int(bad.sum())
+        if self.n_masked:
+            self.u[bad] = 0.0
+            self.v[bad] = 0.0
+
+    # -- geometry and time ----------------------------------------------
+    @property
+    def dx(self) -> float:
+        return self._dx
+
+    @property
+    def dy(self) -> float:
+        return self._dy
+
+    @property
+    def frame_dt(self) -> float:
+        """Time between frames."""
+        return self._fdt
+
+    @property
+    def n_frames(self) -> int:
+        return self.t.size
+
+    @property
+    def t_range(self) -> tuple[float, float]:
+        return float(self.t[0]), float(self.t[-1])
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        """(xmin, xmax, ymin, ymax) of the grid."""
+        return float(self.x[0]), float(self.x[-1]), float(self.y[0]), float(self.y[-1])
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        """(ny, nx) of one frame."""
+        return self.u.shape[1:]
+
+    def speed(self) -> np.ndarray:
+        """Velocity magnitude, shape ``(nt, ny, nx)``."""
+        return np.hypot(self.u, self.v)
+
+    def max_speed(self) -> float:
+        """Largest speed over all frames."""
+        return float(self.speed().max())
+
+    def cfl_dt(self, safety: float = 0.5) -> float:
+        """``safety * min(dx, dy) / max_speed`` over all frames."""
+        if not safety > 0.0:
+            raise ValueError(f"safety must be positive, got {safety}")
+        vmax = self.max_speed()
+        if vmax <= 0.0:
+            raise ValueError("field has zero velocity everywhere; "
+                             "cannot suggest a time step")
+        return safety * min(self._dx, self._dy) / vmax
+
+    # -- views ----------------------------------------------------------
+    def frame(self, k: int) -> VelocityField:
+        """Frame ``k`` as a steady :class:`VelocityField`."""
+        return VelocityField(self.x, self.y, self.u[k], self.v[k],
+                             name=f"{self.name} @ t={self.t[k]:.6g}")
+
+    def at(self, t: float) -> VelocityField:
+        """The field at time ``t`` (linear between frames, held beyond
+        the recording) as a steady :class:`VelocityField`."""
+        ft = np.clip((float(t) - self.t[0]) / self._fdt, 0.0,
+                     self.n_frames - 1.0)
+        k = min(int(ft), self.n_frames - 2)
+        a = ft - k
+        u = (1.0 - a) * self.u[k] + a * self.u[k + 1]
+        v = (1.0 - a) * self.v[k] + a * self.v[k + 1]
+        return VelocityField(self.x, self.y, u, v,
+                             name=f"{self.name} @ t={float(t):.6g}")
+
+    def mean(self) -> VelocityField:
+        """Time-mean field (what a steady analysis would use)."""
+        return VelocityField(self.x, self.y, self.u.mean(axis=0),
+                             self.v.mean(axis=0),
+                             name=f"{self.name} (time mean)")
+
+    # -- persistence ----------------------------------------------------
+    def save(self, path: str) -> None:
+        """Save to ``.npz`` with keys ``x, y, t, u, v, name``."""
+        np.savez_compressed(path, x=self.x, y=self.y, t=self.t, u=self.u,
+                            v=self.v, name=np.array(self.name))
+
+    @classmethod
+    def from_frames(cls, frames, t, name: str = "unsteady field",
+                    time_bounds: str = "raise") -> "UnsteadyField":
+        """Stack steady frames sharing one grid into an unsteady field."""
+        frames = list(frames)
+        if len(frames) < 2:
+            raise ValueError("an unsteady field needs at least 2 frames")
+        x, y = frames[0].x, frames[0].y
+        for k, f in enumerate(frames[1:], start=1):
+            if f.x.shape != x.shape or f.y.shape != y.shape \
+                    or not (np.allclose(f.x, x) and np.allclose(f.y, y)):
+                raise ValueError(f"frame {k} is on a different grid from "
+                                 f"frame 0; resample all frames to one "
+                                 f"grid (e.g. pass grid_res)")
+        # masked nodes were zeroed in each frame; keep them as zero
+        u = np.stack([f.u for f in frames])
+        v = np.stack([f.v for f in frames])
+        return cls(x, y, t, u, v, name=name, time_bounds=time_bounds)
+
+    def summary(self) -> str:
+        xmin, xmax, ymin, ymax = self.extent
+        ny, nx = self.shape
+        t0, t1 = self.t_range
+        sp = self.speed()
+        lines = [
+            f"field   : {self.name}",
+            f"grid    : {nx} x {ny} nodes, spacing dx={self.dx:.6g}, dy={self.dy:.6g}",
+            f"domain  : x in [{xmin:.6g}, {xmax:.6g}], y in [{ymin:.6g}, {ymax:.6g}]",
+            f"time    : {self.n_frames} frames, t in [{t0:.6g}, {t1:.6g}], "
+            f"frame dt={self.frame_dt:.6g} (outside: {self.time_bounds})",
+            f"speed   : max {sp.max():.6g}, mean {sp.mean():.6g}",
+        ]
+        if self.n_masked:
+            frac = self.n_masked / self.u.size
+            lines.append(f"masked  : {self.n_masked} no-flow node-frames "
+                         f"({frac:.1%}; NaN input treated as zero velocity)")
+        return "\n".join(lines)
+
+
 def double_gyre(nx: int = 401,
                 ny: int = 201,
                 amplitude: float = 0.1) -> VelocityField:
@@ -249,6 +433,41 @@ def double_gyre(nx: int = 401,
     u = -np.pi * amplitude * np.sin(np.pi * mx) * np.cos(np.pi * my)
     v = np.pi * amplitude * np.cos(np.pi * mx) * np.sin(np.pi * my)
     return VelocityField(x, y, u, v, name="double gyre")
+
+
+def unsteady_double_gyre(nx: int = 201,
+                         ny: int = 101,
+                         amplitude: float = 0.1,
+                         epsilon: float = 0.25,
+                         omega: float = 2.0 * np.pi / 10.0,
+                         t_end: float = 30.0,
+                         frame_dt: float = 0.25) -> UnsteadyField:
+    """The time-periodic double gyre of Shadden et al. (2005), as frames.
+
+    ``psi = A sin(pi f(x, t)) sin(pi y)`` with
+    ``f = eps sin(w t) x^2 + (1 - 2 eps sin(w t)) x``: the separatrix
+    between the gyres oscillates about ``x = 1`` with period
+    ``2 pi / w`` (10 by default) and amplitude ``eps``, and the FTLE
+    shows the classic folded ridges that no steady field produces.
+    Frames span ``[0, t_end]`` every ``frame_dt``; velocities are
+    analytic at each frame.
+    """
+    if not (t_end > 0.0 and frame_dt > 0.0):
+        raise ValueError("t_end and frame_dt must be positive")
+    x = np.linspace(0.0, 2.0, nx)
+    y = np.linspace(0.0, 1.0, ny)
+    n_frames = int(round(t_end / frame_dt)) + 1
+    t = frame_dt * np.arange(n_frames)
+    mx, my = np.meshgrid(x, y)
+    st = np.sin(omega * t)[:, None, None]
+    a = epsilon * st
+    b = 1.0 - 2.0 * epsilon * st
+    f = a * mx ** 2 + b * mx
+    dfdx = 2.0 * a * mx + b
+    u = -np.pi * amplitude * np.sin(np.pi * f) * np.cos(np.pi * my)
+    v = np.pi * amplitude * np.cos(np.pi * f) * np.sin(np.pi * my) * dfdx
+    return UnsteadyField(x, y, t, u, v,
+                         name=f"unsteady double gyre (eps={epsilon:g})")
 
 
 def _coastline(x: np.ndarray) -> np.ndarray:

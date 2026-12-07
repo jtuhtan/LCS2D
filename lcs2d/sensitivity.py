@@ -48,7 +48,7 @@ import numpy as np
 
 from . import _kernels
 from .advect import (_check_dt, _exited, _field_args, _plan_steps,
-                     _step_numpy, resolve_backend)
+                     _start_time, _step_numpy, resolve_backend)
 from .fields import VelocityField
 from .ftle import seed_grid
 from .result import LCSResult
@@ -56,7 +56,7 @@ from .result import LCSResult
 __all__ = ["stochastic_sensitivity_field", "robust_set"]
 
 
-def _s2_numpy(field, cx, cy, delta, sdt, n_steps, use_rk4):
+def _s2_numpy(field, cx, cy, delta, t0, sdt, n_steps, use_rk4):
     args = _field_args(field)
     n = cx.size
     px = np.concatenate([cx, cx, cx - delta, cx + delta])
@@ -67,8 +67,8 @@ def _s2_numpy(field, cx, cy, delta, sdt, n_steps, use_rk4):
     k11, k12, k22 = np.zeros(n), np.zeros(n), np.zeros(n)
     a, b, c, d = np.ones(n), np.zeros(n), np.zeros(n), np.ones(n)
     singular = np.zeros(n, dtype=bool)
-    for _ in range(n_steps):
-        px, py = _step_numpy(*args, px, py, sdt, use_rk4)
+    for s in range(n_steps):
+        px, py = _step_numpy(*args, px, py, t0 + s * sdt, sdt, use_rk4)
         up_x, dn_x, lt_x, rt_x = px[:n], px[n:2 * n], px[2 * n:3 * n], px[3 * n:]
         up_y, dn_y, lt_y, rt_y = py[:n], py[n:2 * n], py[2 * n:3 * n], py[3 * n:]
         na = (rt_x - lt_x) * inv2d
@@ -106,14 +106,15 @@ def stochastic_sensitivity_field(field: VelocityField,
                                  h: float | None = None,
                                  v_r: float | None = None,
                                  integrator: str = "rk4",
-                                 backend: str = "auto") -> LCSResult:
+                                 backend: str = "auto",
+                                 t0: float | None = None) -> LCSResult:
     """Stochastic sensitivity S2 over a uniform seed grid.
 
     Parameters
     ----------
     t : float
         Integration time (negative: backward).
-    dt, res, delta, margin, integrator, backend
+    dt, res, delta, margin, integrator, backend, t0
         As in :func:`lcs2d.ftle_field` (``delta`` defaults to
         ``res / 100``; ``dt`` to one grid cell per step).
     h, v_r : float, optional
@@ -150,15 +151,16 @@ def stochastic_sensitivity_field(field: VelocityField,
     t = float(t)
     dt = _check_dt(dt, field, safety=1.0)
     n_steps, sdt = _plan_steps(t, dt, field)
+    t0 = _start_time(field, t0, t)
 
     mx, my = np.meshgrid(sx, sy)
     cx = np.ascontiguousarray(mx.ravel())
     cy = np.ascontiguousarray(my.ravel())
     if backend == "numba":
-        acc = _kernels.s2_kernel(*_field_args(field), cx, cy, delta, sdt,
+        acc = _kernels.s2_kernel(*_field_args(field), cx, cy, delta, t0, sdt,
                                  n_steps, use_rk4)
     else:
-        acc = _s2_numpy(field, cx, cy, delta, sdt, n_steps, use_rk4)
+        acc = _s2_numpy(field, cx, cy, delta, t0, sdt, n_steps, use_rk4)
     a, b, c, d, k11, k12, k22 = acc[:7]
     # Sigma = J K J^T with J = [[a, b], [c, d]], K = [[k11, k12], [k12, k22]]
     s11 = a * a * k11 + 2.0 * a * b * k12 + b * b * k22
@@ -169,7 +171,7 @@ def stochastic_sensitivity_field(field: VelocityField,
 
     shape = (sy.size, sx.size)
     exited = _exited(field, acc[8:12].ravel(), acc[12:16].ravel(),
-                     dt, t).reshape(4, -1).any(axis=0)
+                     dt, t, t0 + t).reshape(4, -1).any(axis=0)
     extra = {"exited": exited.reshape(shape)}
     if h is not None:
         extra["s_v"] = np.sqrt(h * v_r * s2).reshape(shape)
@@ -178,6 +180,8 @@ def stochastic_sensitivity_field(field: VelocityField,
               "h": h, "v_r": v_r,
               "direction": "forward" if t > 0 else "backward",
               "n_exited": int(exited.sum())}
+    if not field.is_steady:
+        params["t0"] = t0
     return LCSResult(kind="s2", x=sx, y=sy, values=s2.reshape(shape),
                      params=params, extra=extra)
 

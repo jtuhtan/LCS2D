@@ -13,6 +13,14 @@ A typical first session::
     lcs2d ld gyre.npz --tau 10 -o out/ld       # Lagrangian descriptor
     lcs2d traj gyre.npz --t 10 -o out/traj     # TSE-bar / TRA-bar fields
     lcs2d tracks tracks.csv -o out/tracks      # TSE / TRA of observed tracks
+
+Unsteady (time-resolved) fields::
+
+    lcs2d gyre --unsteady -o ugyre.npz         # Shadden et al. (2005) gyre
+    lcs2d ftle ugyre.npz --t 10 --t0 5 -o out/f
+    lcs2d ftle-series ugyre.npz --t 10 --t0-start 0 --t0-end 20 \
+        --t0-step 1 -o out/series
+    lcs2d ftle "piv/frame_*.txt" --frame-dt 0.01 --t 0.5 -o out/piv
     lcs2d selftest                    # verify the install end to end
 """
 
@@ -28,10 +36,11 @@ import numpy as np
 from . import __version__
 from ._kernels import NUMBA_AVAILABLE
 from .advect import advect, resolve_backend
-from .fields import VelocityField, coastal_bay, double_gyre
+from .fields import (UnsteadyField, VelocityField, coastal_bay,
+                     double_gyre, unsteady_double_gyre)
 from .fsle import fsle_field
-from .ftle import ftle_field
-from .io import load_field
+from .ftle import ftle_field, ftle_series
+from .io import load_field, load_frames
 from .result import LCSResult
 from .sensitivity import robust_set, stochastic_sensitivity_field
 from .trajectory import (lagrangian_descriptor_field, track_diagnostics,
@@ -52,14 +61,21 @@ def _ensure_parent(path: str) -> None:
     os.makedirs(parent, exist_ok=True)
 
 
-def _load(args) -> VelocityField:
+def _load(args):
     mat_vars = tuple(s.strip() for s in args.mat_vars.split(","))
-    if len(mat_vars) != 4:
-        sys.exit("error: --mat-vars needs exactly 4 comma-separated names "
-                 "(x,y,u,v)")
+    if len(mat_vars) not in (4, 5):
+        sys.exit("error: --mat-vars needs 4 comma-separated names "
+                 "(x,y,u,v), or 5 (x,y,u,v,t) for an unsteady .mat")
+    bounds = "hold" if args.hold_ends else "raise"
     try:
-        field = load_field(args.field, grid_res=args.grid_res,
-                           mat_vars=mat_vars)
+        if args.frame_dt is not None:
+            field = load_frames(args.field, frame_dt=args.frame_dt,
+                                t_start=args.t_start,
+                                grid_res=args.grid_res,
+                                mat_vars=mat_vars, time_bounds=bounds)
+        else:
+            field = load_field(args.field, grid_res=args.grid_res,
+                               mat_vars=mat_vars, time_bounds=bounds)
     except Exception as exc:  # present file/format problems politely
         sys.exit(f"error loading {args.field}: {exc}")
     _say(args, field.summary())
@@ -103,16 +119,30 @@ def _note_exited(args, result: LCSResult) -> None:
 def _add_field_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument("field",
                    help="velocity-field file (.npz, .csv/.txt/.dat with "
-                        "x,y,u,v columns, or .mat)")
+                        "x,y,u,v columns, or .mat), or with --frame-dt a "
+                        "quoted glob of per-frame files")
     p.add_argument("--grid-res", type=float, default=None,
                    help="grid spacing used when resampling scattered "
                         "input (default: automatic)")
     p.add_argument("--mat-vars", default="x,y,u,v",
                    help="for .mat input: comma-separated names of the "
-                        "x,y,u,v variables (default: %(default)s)")
+                        "x,y,u,v variables, plus t for an unsteady file "
+                        "(default: %(default)s)")
+    p.add_argument("--frame-dt", type=float, default=None,
+                   help="treat FIELD as a glob of per-frame files this far "
+                        "apart in time (an unsteady field)")
+    p.add_argument("--t-start", type=float, default=0.0,
+                   help="time of the first frame with --frame-dt "
+                        "(default: %(default)s)")
+    p.add_argument("--hold-ends", action="store_true",
+                   help="unsteady fields: freeze the first/last frame "
+                        "beyond the recording instead of refusing")
 
 
 def _add_common_lcs_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--t0", type=float, default=None,
+                   help="start time in an unsteady field (default: first "
+                        "frame forward, last frame backward)")
     p.add_argument("--dt", type=float, default=None,
                    help="advection time step (default: CFL-based - one "
                         "grid cell per step for ftle, half a cell for "
@@ -146,15 +176,22 @@ def _add_common_lcs_args(p: argparse.ArgumentParser) -> None:
 # ---------------------------------------------------------------------------
 
 def cmd_gyre(args) -> None:
-    _write_field(args, double_gyre(nx=args.nx, ny=args.ny,
-                                   amplitude=args.amplitude))
+    if args.unsteady:
+        field = unsteady_double_gyre(
+            nx=args.nx, ny=args.ny, amplitude=args.amplitude,
+            epsilon=args.epsilon, omega=args.omega, t_end=args.t_end,
+            frame_dt=args.frame_dt)
+    else:
+        field = double_gyre(nx=args.nx, ny=args.ny,
+                            amplitude=args.amplitude)
+    _write_field(args, field)
 
 
 def cmd_coast(args) -> None:
     _write_field(args, coastal_bay(res=args.res, current=args.current))
 
 
-def _write_field(args, field: VelocityField) -> None:
+def _write_field(args, field) -> None:
     if not args.out.lower().endswith(".npz"):
         args.out += ".npz"  # what np.savez would silently do anyway
     _ensure_parent(args.out)
@@ -190,7 +227,7 @@ def cmd_ftle(args) -> None:
     result = ftle_field(field, t=t, dt=args.dt, res=args.res,
                         delta=args.delta, margin=args.margin,
                         integrator=args.integrator, backend=args.backend,
-                        on_exit=args.on_exit)
+                        on_exit=args.on_exit, t0=args.t0)
     toc = time.perf_counter() - tic
     n_seeds = result.values.size
     _say(args, f"FTLE: {n_seeds} seeds x 5 particles advected in "
@@ -205,7 +242,7 @@ def cmd_fsle(args) -> None:
     result = fsle_field(field, t_max=t_max, dt=args.dt, res=args.res,
                         delta=args.delta, alpha=args.alpha,
                         margin=args.margin, integrator=args.integrator,
-                        backend=args.backend)
+                        backend=args.backend, t0=args.t0)
     toc = time.perf_counter() - tic
     _say(args, f"FSLE: {result.values.size} seeds x 5 particles in "
                f"{toc:.2f} s ({resolve_backend(args.backend)} backend)")
@@ -224,7 +261,7 @@ def cmd_s2(args) -> None:
     result = stochastic_sensitivity_field(
         field, t=t, dt=args.dt, res=args.res, delta=args.delta,
         margin=args.margin, h=args.h, v_r=args.v_r,
-        integrator=args.integrator, backend=args.backend)
+        integrator=args.integrator, backend=args.backend, t0=args.t0)
     toc = time.perf_counter() - tic
     _say(args, f"S2: {result.values.size} seeds x 5 particles in "
                f"{toc:.2f} s ({resolve_backend(args.backend)} backend)")
@@ -244,7 +281,7 @@ def cmd_ld(args) -> None:
     result = lagrangian_descriptor_field(
         field, tau=args.tau, p=args.p, direction=args.direction,
         dt=args.dt, res=args.res, margin=args.margin,
-        integrator=args.integrator, backend=args.backend)
+        integrator=args.integrator, backend=args.backend, t0=args.t0)
     toc = time.perf_counter() - tic
     _say(args, f"LD: {result.values.size} seeds in {toc:.2f} s "
                f"({resolve_backend(args.backend)} backend)")
@@ -257,7 +294,7 @@ def cmd_traj(args) -> None:
     tic = time.perf_counter()
     results = trajectory_diagnostics_field(
         field, t=t, dt=args.dt, res=args.res, margin=args.margin,
-        integrator=args.integrator, backend=args.backend)
+        integrator=args.integrator, backend=args.backend, t0=args.t0)
     toc = time.perf_counter() - tic
     _say(args, f"TSE / TSE-bar / TRA-bar: {results['tse'].values.size} "
                f"seeds in {toc:.2f} s "
@@ -297,6 +334,41 @@ def cmd_tracks(args) -> None:
     _say(args, f"written:\n  {path}")
 
 
+def cmd_ftle_series(args) -> None:
+    field = _load(args)
+    t = -abs(args.t) if args.backward else args.t
+    if args.t0_step <= 0.0:
+        sys.exit("error: --t0-step must be positive")
+    t0s = np.arange(args.t0_start, args.t0_end + 0.5 * args.t0_step,
+                    args.t0_step)
+    tic = time.perf_counter()
+    result = ftle_series(field, t=t, t0s=t0s, dt=args.dt, res=args.res,
+                         delta=args.delta, margin=args.margin,
+                         integrator=args.integrator, backend=args.backend,
+                         on_exit=args.on_exit)
+    toc = time.perf_counter() - tic
+    _say(args, f"FTLE series: {t0s.size} windows of {result.values[0].size} "
+               f"seeds in {toc:.2f} s "
+               f"({resolve_backend(args.backend)} backend)")
+    _ensure_parent(args.out)
+    written = [args.out + ".npz"]
+    result.save_npz(args.out + ".npz")
+    if not args.no_csv:
+        result.save_csv(args.out + ".csv")
+        written.append(args.out + ".csv")
+    if not args.no_plot:
+        from .plots import plot_series
+        plot_series(result, args.out + ".gif", cmap=args.cmap)
+        written.append(args.out + ".gif")
+    _say(args, "")
+    _say(args, result.summary())
+    _note_exited(args, result)
+    _say(args, "")
+    _say(args, "written:")
+    for path in written:
+        _say(args, f"  {path}")
+
+
 def cmd_advect(args) -> None:
     field = _load(args)
     from .ftle import seed_grid
@@ -305,7 +377,7 @@ def cmd_advect(args) -> None:
     tic = time.perf_counter()
     traj = advect(field, mx.ravel(), my.ravel(), t=args.t, dt=args.dt,
                   integrator=args.integrator, backend=args.backend,
-                  record=True, save_every=args.save_every)
+                  record=True, save_every=args.save_every, t0=args.t0)
     toc = time.perf_counter() - tic
     _say(args, f"advected {mx.size} particles for t={args.t} in {toc:.2f} s "
                f"({traj.t.size} snapshots kept)")
@@ -391,6 +463,26 @@ def cmd_selftest(args) -> None:
     check("TRA-bar equals the angular speed of a rigid rotation",
           err < 1e-6, f"max abs error {err:.2e}")
 
+    # 7) unsteady: a saddle drifting at speed c, u = c + a (x - c t),
+    # v = -a y, sampled as frames; linear in x and t, so the frame
+    # interpolation is exact and so is the flow map
+    c = 0.5
+    xs = np.linspace(-1.0, 3.0, 81)
+    ts = np.linspace(0.0, 2.0, 21)
+    gx, gy = np.meshgrid(xs, y)
+    uu = np.stack([c + a * (gx - c * tk) for tk in ts])
+    vv = np.stack([-a * gy for _ in ts])
+    drift = UnsteadyField(xs, y, ts, uu, vv, name="drifting saddle")
+    p0x = np.array([0.1, -0.2, 0.3])
+    p0y = np.array([0.2, 0.1, -0.3])
+    ex, ey = advect(drift, p0x, p0y, t=1.5, t0=0.25, dt=0.005,
+                    backend="numpy")
+    exact_x = c * 1.75 + (p0x - c * 0.25) * np.exp(a * 1.5)
+    exact_y = p0y * np.exp(-a * 1.5)
+    err = max(np.abs(ex - exact_x).max(), np.abs(ey - exact_y).max())
+    check("unsteady field: drifting saddle trajectories exact", err < 1e-6,
+          f"max position error {err:.2e}")
+
     print()
     if failures:
         sys.exit(f"selftest FAILED: {', '.join(failures)}")
@@ -406,8 +498,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="lcs2d",
         description="Lagrangian coherent structures (FTLE, FSLE, "
                     "stochastic sensitivity, Lagrangian descriptors, "
-                    "single-trajectory diagnostics) from steady 2D "
-                    "velocity fields and observed tracks.",
+                    "single-trajectory diagnostics) from steady and "
+                    "unsteady 2D velocity fields and observed tracks.",
         epilog="Start with: lcs2d gyre -o gyre.npz && "
                "lcs2d ftle gyre.npz --t 10 -o ftle_out")
     parser.add_argument("--version", action="version",
@@ -419,6 +511,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ny", type=int, default=201)
     p.add_argument("--amplitude", type=float, default=0.1,
                    help="streamfunction amplitude A (default: %(default)s)")
+    p.add_argument("--unsteady", action="store_true",
+                   help="the time-periodic double gyre of Shadden et al. "
+                        "(2005), written as frames")
+    p.add_argument("--epsilon", type=float, default=0.25,
+                   help="unsteady: separatrix oscillation amplitude "
+                        "(default: %(default)s)")
+    p.add_argument("--omega", type=float, default=2.0 * np.pi / 10.0,
+                   help="unsteady: angular frequency (default: 2 pi / 10)")
+    p.add_argument("--t-end", type=float, default=30.0,
+                   help="unsteady: last frame time (default: %(default)s)")
+    p.add_argument("--frame-dt", type=float, default=0.25,
+                   help="unsteady: time between frames "
+                        "(default: %(default)s)")
     p.add_argument("-o", "--out", default="gyre.npz",
                    help="output .npz path (default: %(default)s)")
     p.add_argument("--plot", action="store_true",
@@ -461,6 +566,27 @@ def build_parser() -> argparse.ArgumentParser:
                         "(default: %(default)s)")
     _add_common_lcs_args(p)
     p.set_defaults(func=cmd_ftle)
+
+    p = sub.add_parser("ftle-series",
+                       help="FTLE over sliding windows of an unsteady "
+                            "field (npz + csv + animated gif)")
+    _add_field_arg(p)
+    p.add_argument("--t", type=float, required=True,
+                   help="window length (negative or --backward: "
+                        "attracting LCS)")
+    p.add_argument("--backward", action="store_true",
+                   help="backward windows [t0 - |t|, t0]")
+    p.add_argument("--t0-start", type=float, required=True,
+                   help="first window start time")
+    p.add_argument("--t0-end", type=float, required=True,
+                   help="last window start time")
+    p.add_argument("--t0-step", type=float, required=True,
+                   help="spacing of window start times")
+    p.add_argument("--delta", type=float, default=None,
+                   help="auxiliary-particle offset (default: res/100)")
+    p.add_argument("--on-exit", choices=("freeze", "nan"), default="freeze")
+    _add_common_lcs_args(p)
+    p.set_defaults(func=cmd_ftle_series)
 
     p = sub.add_parser("fsle",
                        help="compute a finite-size Lyapunov exponent field")
@@ -553,6 +679,8 @@ def build_parser() -> argparse.ArgumentParser:
                    default="auto")
     p.add_argument("--save-every", type=int, default=1,
                    help="record every Nth step (default: every step)")
+    p.add_argument("--t0", type=float, default=None,
+                   help="start time in an unsteady field")
     p.add_argument("-o", "--out", default="trajectories",
                    help="output prefix (default: %(default)s)")
     p.add_argument("--no-plot", action="store_true")

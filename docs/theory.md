@@ -5,18 +5,20 @@ follows Shadden et al. (2005).
 
 ## The flow map
 
-A velocity field **v**(x) advects a fluid particle according to
+A velocity field **v**(x, t) advects a fluid particle according to
 
-    dx/dt = v(x),    x(t0) = x0 .
+    dx/dt = v(x, t),    x(t0) = x0 .
 
-The **flow map** Φᵀ(x0) sends an initial position x0 to its position after
-integration time T. All LCS diagnostics are properties of this map: they
-ask *how strongly neighboring initial positions are pulled apart*.
+The **flow map** Φ(x0; t0, T) sends an initial position x0 at time t0 to
+its position at t0 + T. All LCS diagnostics are properties of this map:
+they ask *how strongly neighboring initial positions are pulled apart*.
 
-Because the fields here are steady, only the integration duration matters
-(not the start time), and trajectories coincide with streamlines — the
-interesting stretching happens near hyperbolic (saddle-type) stagnation
-points and the separatrices connecting them.
+For a steady field only the integration duration matters (not the start
+time), and trajectories coincide with streamlines: the interesting
+stretching happens near hyperbolic (saddle-type) stagnation points and
+the separatrices connecting them. For an unsteady field (below) the start
+time matters, LCS move with the flow, and they generally differ from
+anything the instantaneous streamlines show.
 
 ## FTLE — finite-time Lyapunov exponent
 
@@ -153,6 +155,41 @@ or as measured), where the sampling interval of the data sets the
 resolution. Checks: rigid rotation gives TRA_bar = ω and TSE = 0; on the
 unstable axis of a saddle TSE = TSE_bar = a.
 
+## Unsteady fields
+
+An `UnsteadyField` holds frames u(x, y, tₖ), v(x, y, tₖ) on one regular
+grid at equally spaced times tₖ. The velocity at any (x, y, t) is bilinear
+in space within the frame and linear in time between the two frames
+around t:
+
+    v(x, t) = (1 − a) v(x, tₖ) + a v(x, tₖ₊₁),   a = (t − tₖ) / Δt_frame .
+
+Linear interpolation in time is exact for fields linear in t and
+second-order otherwise (the error falls fourfold when Δt_frame halves;
+tested). The Runge–Kutta stages sample at t, t + h/2 and t + h, so the
+integrator stays fourth-order in its own step for a smooth field.
+
+Every diagnostic takes a start time t0. Forward FTLE over [t0, t0 + T]
+marks repelling LCS at t0, backward FTLE over [t0 − T, t0] attracting
+LCS at t0 (Shadden et al. 2005); `ftle_series` slides the window to
+watch them move. Stochastic sensitivity uses the same flow-map Jacobians
+(the factorisation Σ = J(T) K J(T)ᵀ holds for unsteady flows by the chain
+rule); TSE and TRA-bar become fully meaningful only here, where their
+quasi-objectivity conditions are stated.
+
+Windows must lie inside the recording: the field refuses to extrapolate
+unless built with `time_bounds="hold"`, which freezes the end frames.
+Internally a steady field is a stack of one frame and the same compiled
+kernels serve both, so steady results are unchanged (tested to 10⁻¹²
+against a steady field given as two identical frames).
+
+Checks: a saddle drifting at speed c, u = c + a(x − ct), v = −ay, is
+linear in x and t, so frames reproduce it exactly; trajectories match
+x(t) = ct + (x₀ − ct₀) e^{a(t − t₀)} to 10⁻¹³ forward and backward, and
+the FTLE equals a. The time-periodic double gyre (A = 0.1, ε = 0.25,
+ω = 2π/10; `unsteady_double_gyre`, `lcs2d gyre --unsteady`) with ε = 0
+reproduces the steady gyre.
+
 ## Particles that leave the domain
 
 Velocity is zero outside the grid, so a particle that reaches an open
@@ -208,6 +245,10 @@ flows with exact answers:
   closed forms), **TRA_bar, TSE, Lagrangian descriptors** on rigid
   rotation, uniform strain and a uniform stream.
 * **Uniform stream**: every nonzero FTLE value is flagged as exited.
+* **Drifting saddle** given as frames: exact trajectories and FTLE = a,
+  forward and backward; second-order convergence of the time
+  interpolation; a steady field given as frames reproduces every steady
+  result.
 * The NumPy and Numba backends must agree to machine precision.
 
 ## References

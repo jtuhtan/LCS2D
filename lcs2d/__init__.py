@@ -1,4 +1,5 @@
-"""lcs2d: Lagrangian coherent structures from steady 2D velocity fields.
+"""lcs2d: Lagrangian coherent structures from steady and unsteady 2D
+velocity fields and observed tracks.
 
 Fast, vectorized Python successor to the original LCS2D MATLAB scripts.
 
@@ -17,21 +18,23 @@ or from the shell::
 
 from ._kernels import NUMBA_AVAILABLE
 from .advect import Trajectories, advect
-from .fields import VelocityField, coastal_bay, double_gyre
+from .fields import (UnsteadyField, VelocityField, coastal_bay, double_gyre,
+                     unsteady_double_gyre)
 from .fsle import fsle_field
-from .ftle import ftle_field, seed_grid
-from .io import load_field
+from .ftle import ftle_field, ftle_series, seed_grid
+from .io import load_field, load_frames
 from .result import LCSResult
 from .sensitivity import robust_set, stochastic_sensitivity_field
 from .trajectory import (lagrangian_descriptor_field, track_diagnostics,
                          trajectory_diagnostics_field)
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 __all__ = [
-    "VelocityField", "double_gyre", "coastal_bay", "load_field",
+    "VelocityField", "UnsteadyField", "double_gyre",
+    "unsteady_double_gyre", "coastal_bay", "load_field", "load_frames",
     "advect", "Trajectories", "seed_grid",
-    "ftle_field", "fsle_field", "LCSResult",
+    "ftle_field", "ftle_series", "fsle_field", "LCSResult",
     "stochastic_sensitivity_field", "robust_set",
     "trajectory_diagnostics_field", "lagrangian_descriptor_field",
     "track_diagnostics",

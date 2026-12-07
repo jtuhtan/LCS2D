@@ -29,11 +29,11 @@ from __future__ import annotations
 
 import numpy as np
 
-from .advect import _check_dt, _exited, advect
+from .advect import _check_dt, _exited, _start_time, advect
 from .fields import VelocityField
 from .result import LCSResult
 
-__all__ = ["ftle_field", "seed_grid"]
+__all__ = ["ftle_field", "ftle_series", "seed_grid"]
 
 
 def seed_grid(field: VelocityField,
@@ -82,16 +82,18 @@ def ftle_field(field: VelocityField,
                margin: float = 0.0,
                integrator: str = "rk4",
                backend: str = "auto",
-               on_exit: str = "freeze") -> LCSResult:
+               on_exit: str = "freeze",
+               t0: float | None = None) -> LCSResult:
     """Compute an FTLE field over a uniform seed grid.
 
     Parameters
     ----------
-    field : VelocityField
-        The (steady) velocity field.
+    field : VelocityField or UnsteadyField
+        The velocity field.
     t : float
-        Integration time.  Positive: repelling LCS (forward FTLE).
-        Negative: attracting LCS (backward FTLE).
+        Integration time.  Positive: repelling LCS (forward FTLE over
+        ``[t0, t0 + t]``).  Negative: attracting LCS (backward FTLE over
+        ``[t0 + t, t0]``).
     dt : float, optional
         Advection time step; defaults to ``field.cfl_dt(1.0)`` — one
         grid cell per step.  RK4 is accuracy-limited rather than
@@ -116,6 +118,10 @@ def ftle_field(field: VelocityField,
         ``"freeze"`` (default, as in 2.0) keeps those values;
         ``"nan"`` blanks them.  Either way ``extra["exited"]`` flags
         them and ``params["n_exited"]`` counts them.
+    t0 : float, optional
+        Start time (unsteady fields; default the first frame for
+        forward and the last for backward integration).  Ignored for
+        steady fields apart from being recorded.
 
     Returns
     -------
@@ -134,6 +140,7 @@ def ftle_field(field: VelocityField,
     if not delta > 0.0:
         raise ValueError(f"delta must be positive, got {delta}")
     dt = _check_dt(dt, field, safety=1.0)
+    t0 = _start_time(field, t0, float(t))
 
     mx, my = np.meshgrid(sx, sy)
     cx = mx.ravel()
@@ -143,7 +150,7 @@ def ftle_field(field: VelocityField,
     # primary cloud + 4 auxiliary clouds, advected together in one call
     px = np.concatenate([cx, cx, cx, cx - delta, cx + delta])
     py = np.concatenate([cy, cy + delta, cy - delta, cy, cy])
-    ex, ey = advect(field, px, py, t, dt=dt,
+    ex, ey = advect(field, px, py, t, dt=dt, t0=t0,
                     integrator=integrator, backend=backend)
 
     x_up, y_up = ex[n:2 * n], ey[n:2 * n]
@@ -168,7 +175,7 @@ def ftle_field(field: VelocityField,
     ok = lam_max > 0.0
     sigma[ok] = np.log(lam_max[ok]) / (2.0 * abs(t))
 
-    exited = _exited(field, ex, ey, dt, t).reshape(5, n).any(axis=0)
+    exited = _exited(field, ex, ey, dt, t, t0 + t).reshape(5, n).any(axis=0)
     if on_exit == "nan":
         sigma[exited] = np.nan
 
@@ -178,7 +185,53 @@ def ftle_field(field: VelocityField,
               "direction": "forward (repelling LCS)" if t > 0
                            else "backward (attracting LCS)",
               "on_exit": on_exit, "n_exited": int(exited.sum())}
+    if not field.is_steady:
+        params["t0"] = t0
     shape = (sy.size, sx.size)
     return LCSResult(kind="ftle", x=sx, y=sy,
                      values=sigma.reshape(shape), params=params,
                      extra={"exited": exited.reshape(shape)})
+
+
+def ftle_series(field, t: float, t0s, **kwargs) -> LCSResult:
+    """FTLE over sliding windows: one field per start time.
+
+    The usual way to watch LCS move in an unsteady flow: forward FTLE
+    over ``[t0, t0 + t]`` (or backward over ``[t0 + t, t0]`` for
+    ``t < 0``) for each ``t0`` in ``t0s``.
+
+    Parameters
+    ----------
+    field : UnsteadyField or VelocityField
+    t : float
+        Window length (sign selects the direction).
+    t0s : array_like
+        Window start times; every window must fit in the recording
+        unless the field holds its end frames.
+    **kwargs
+        Passed to :func:`ftle_field` (``dt``, ``res``, ``delta``,
+        ``margin``, ``integrator``, ``backend``, ``on_exit``).
+
+    Returns
+    -------
+    LCSResult
+        ``kind = "ftle_series"``, ``values`` of shape
+        ``(len(t0s), ny, nx)``, ``extra["t0"]`` the start times and
+        ``extra["exited"]`` the per-window exit flags.  ``frame(k)``
+        style access: ``values[k]``.
+    """
+    t0s = np.atleast_1d(np.asarray(t0s, dtype=np.float64))
+    if t0s.size == 0:
+        raise ValueError("t0s is empty")
+    results = [ftle_field(field, t=t, t0=float(s), **kwargs) for s in t0s]
+    first = results[0]
+    params = dict(first.params)
+    params.pop("t0", None)
+    params["n_windows"] = int(t0s.size)
+    params["n_exited"] = int(sum(r.params["n_exited"] for r in results))
+    return LCSResult(kind="ftle_series", x=first.x, y=first.y,
+                     values=np.stack([r.values for r in results]),
+                     params=params,
+                     extra={"t0": t0s,
+                            "exited": np.stack([r.extra["exited"]
+                                                for r in results])})

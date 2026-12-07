@@ -10,7 +10,7 @@ import numpy as np
 __all__ = ["LCSResult"]
 
 
-_UNITS = {"ftle": "1/time", "fsle": "1/time", "tse": "1/time",
+_UNITS = {"ftle": "1/time", "ftle_series": "1/time", "fsle": "1/time", "tse": "1/time",
           "tse_bar": "1/time", "tra_bar": "rad/time", "s2": "time",
           "ld": "length, or length^p time^(1-p) for p-norm"}
 
@@ -75,15 +75,27 @@ class LCSResult:
         """Save as plain-text CSV with columns ``x, y, value`` (one row
         per seed), easy to load into any other tool."""
         mx, my = np.meshgrid(self.x, self.y)
-        table = np.column_stack([mx.ravel(), my.ravel(), self.values.ravel()])
-        header = f"x,y,{self.kind}"
+        if self.values.ndim == 3:  # a series: one row per seed and window
+            t0 = np.asarray(self.extra.get("t0",
+                                           np.arange(self.values.shape[0])))
+            nw = self.values.shape[0]
+            table = np.column_stack([
+                np.repeat(t0, mx.size), np.tile(mx.ravel(), nw),
+                np.tile(my.ravel(), nw), self.values.ravel()])
+            header = f"t0,x,y,{self.kind}"
+        else:
+            table = np.column_stack([mx.ravel(), my.ravel(),
+                                     self.values.ravel()])
+            header = f"x,y,{self.kind}"
         np.savetxt(path, table, delimiter=",", header=header, comments="")
 
     def summary(self) -> str:
         finite = self.values[np.isfinite(self.values)]
         lines = [
-            f"{self.kind.upper()} field: {self.values.shape[1]} x "
-            f"{self.values.shape[0]} seeds",
+            f"{self.kind.upper()} field: {self.values.shape[-1]} x "
+            f"{self.values.shape[-2]} seeds"
+            + (f" x {self.values.shape[0]} windows"
+               if self.values.ndim == 3 else ""),
         ]
         n_nan = int(np.isnan(self.values).sum())
         if n_nan:
