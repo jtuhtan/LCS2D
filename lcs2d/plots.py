@@ -16,8 +16,14 @@ from .result import LCSResult
 
 __all__ = ["plot_velocity", "plot_result", "plot_trajectories"]
 
-_CBAR_LABEL = {"ftle": "FTLE  [1/time]", "fsle": "FSLE  [1/time]"}
-_DEFAULT_CMAP = {"ftle": "magma", "fsle": "viridis"}
+_CBAR_LABEL = {"ftle": "FTLE  [1/time]", "fsle": "FSLE  [1/time]",
+               "tse": "TSE  [1/time]", "tse_bar": "TSE-bar  [1/time]",
+               "tra_bar": "TRA-bar  [rad/time]",
+               "s2": "log10 stochastic sensitivity S2  [time]",
+               "ld": "Lagrangian descriptor M"}
+_DEFAULT_CMAP = {"ftle": "magma", "fsle": "viridis", "tse": "RdBu_r",
+                 "tse_bar": "magma", "tra_bar": "viridis",
+                 "s2": "cividis", "ld": "bone"}
 
 
 def _new_figure():
@@ -66,14 +72,20 @@ def plot_result(result: LCSResult, path: str,
                 cmap: str | None = None, dpi: int = 150) -> None:
     """Filled map of an FTLE/FSLE field with robust color limits."""
     fig, ax = _new_figure()
-    vmin, vmax = _color_limits(result.values)
-    pcm = ax.pcolormesh(result.x, result.y, result.values,
+    values = result.values
+    if result.kind == "s2":
+        # S2 spans orders of magnitude (Balasuriya 2020): show log10
+        with np.errstate(divide="ignore", invalid="ignore"):
+            values = np.log10(values)
+        values = np.where(np.isfinite(values), values, np.nan)
+    vmin, vmax = _color_limits(values)
+    pcm = ax.pcolormesh(result.x, result.y, values,
                         cmap=cmap or _DEFAULT_CMAP.get(result.kind, "magma"),
                         shading="auto", vmin=vmin, vmax=vmax)
     fig.colorbar(pcm, ax=ax,
                  label=_CBAR_LABEL.get(result.kind, result.kind))
     direction = result.params.get("direction", "")
-    title = result.kind.upper()
+    title = result.kind.upper().replace("_BAR", "-bar")
     if direction:
         title += f" — {direction}"
     ax.set_title(title)

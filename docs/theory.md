@@ -71,6 +71,101 @@ Seeds that never reach the threshold within `t_max` are assigned λ = 0
 scale — sweeping it probes stretching at different scales (Aurell et
 al. 1997; d'Ovidio et al. 2004).
 
+## Stochastic sensitivity S2
+
+No velocity field is exact. Balasuriya (2020) asks how far a particle's
+final position could stray if the velocity carried small random errors,
+modelled as
+
+    dx = v(x) dt + ε dW ,
+
+and defines the stochastic sensitivity S2(x0) as the largest variance,
+over all directions, of the final deviation divided by ε². To leading
+order the deviation is Gaussian with covariance
+
+    Σ = ∫₀ᵀ A(s) A(s)ᵀ ds ,   A(s) = J(T) J(s)⁻¹ ,
+
+where J(s) is the flow-map Jacobian from time 0 to s along the trajectory.
+Factoring out J(T),
+
+    Σ = J(T) K J(T)ᵀ ,   K = ∫₀ᵀ J(s)⁻¹ J(s)⁻ᵀ ds ,
+
+so LCS2D accumulates the 2×2 matrix K with the trapezoidal rule while
+the FTLE stencil is advected (J(s) from the same auxiliary particles),
+and S2 = λmax(Σ). One S2 field therefore costs about as much as one
+FTLE field, with no Monte-Carlo runs. Badza, Mattner and Balasuriya
+(2023) scale it with the data's spatial resolution h and velocity
+uncertainty v_r (ε = √(h v_r)):
+
+    S_v(x0) = √(h v_r S2(x0))      (a length)
+
+and call {x0 : S_v(x0) < L} the **robust set** at length scale L. In their
+comparison of eight LCS methods on noisy, data-derived flows, these robust
+sets were among the most self-consistent results.
+
+Checks: uniform strain u = ax, v = −ay gives S2 = (e^{2aT} − 1)/(2a)
+exactly (second-order convergence in dt is tested); a rigid rotation
+gives S2 = T, pure diffusion.
+
+## Lagrangian descriptors
+
+A Lagrangian descriptor integrates a positive quantity along each
+trajectory over a forward window [0, τ] and/or a backward window
+[−τ, 0] (Mancho et al. 2013). The arclength form
+
+    M(x0) = ∫ |v(x(s))| ds
+
+is the one Badza et al. (2023) found robust to velocity noise; the p-norm
+form
+
+    M_p(x0) = ∫ ( |u|^p + |v|^p ) ds ,   0 < p ≤ 1 ,
+
+is the default of the `ldds` package (Aguilar-Sanjuan et al. 2021). Sharp
+changes (singular features) of the forward part mark stable manifolds,
+those of the backward part unstable manifolds; `direction="both"` adds
+them. The integral is accumulated with the trapezoidal rule at every
+integrator step.
+
+## Single-trajectory diagnostics (TSE, TRA)
+
+FTLE, FSLE and S2 need the separation of neighbouring particles. Haller,
+Aksamit and Encinas-Bartos (2021) derived stretching and rotation
+measures that need **one trajectory only**. For a trajectory sampled at
+t₀ < t₁ < … < t_N with velocities vᵢ:
+
+    TSE     = ln(|v_N| / |v₀|) / (t_N − t₀)
+    TSE_bar = Σᵢ |ln(|vᵢ₊₁| / |vᵢ|)| / (t_N − t₀)
+    TRA_bar = Σᵢ arccos(⟨vᵢ, vᵢ₊₁⟩ / (|vᵢ| |vᵢ₊₁|)) / (t_N − t₀)
+
+(the corrected forms of the 2022 erratum). TSE_bar measures the strength
+of hyperbolic stretching; TRA_bar, the average rate of turning, marks
+eddies: local maxima surrounded by closed contours are eddy centres
+(Encinas-Bartos, Aksamit and Haller 2022, who extracted ocean eddies from
+sparse drifters this way). Both are *quasi-objective*: they approximate
+observer-independent quantities in frames where Lagrangian time scales
+dominate Eulerian ones and trajectory accelerations dominate the
+rotation induced by the spatial mean vorticity.
+
+`trajectory_diagnostics_field` samples the velocity at every integrator
+step, so the sums converge to their time integrals; `track_diagnostics`
+works on observed tracks (velocities by second-order finite differences
+or as measured), where the sampling interval of the data sets the
+resolution. Checks: rigid rotation gives TRA_bar = ω and TSE = 0; on the
+unstable axis of a saddle TSE = TSE_bar = a.
+
+## Particles that leave the domain
+
+Velocity is zero outside the grid, so a particle that reaches an open
+edge freezes there, and an FTLE stencil that straddles the edge measures
+the boundary, not the flow: a uniform stream (exact FTLE 0) shows values
+far above any true ridge at its outflow. Every field function therefore
+flags these seeds in `extra["exited"]` (and counts them in
+`params["n_exited"]`): a seed is flagged when a stencil particle ended
+outside the grid, or within one step of an edge with the flow carrying
+it outward. Particles sliding along a wall are not flagged.
+`ftle_field(..., on_exit="nan")` (CLI `--on-exit nan`) blanks them; the
+default keeps the 2.0 behaviour.
+
 ## Numerical integration
 
 Trajectories are integrated with the classical 4th-order **Runge–Kutta**
@@ -109,6 +204,10 @@ flows with exact answers:
 * **Rigid rotation** (u = −y, v = x): closed orbits return to their start
   after 2π; RK4 error ~10⁻⁷ at dt = 0.01.
 * **Double gyre**: the forward-FTLE ridge lies on the separatrix x = 1.
+* **Stochastic sensitivity** on uniform strain and rigid rotation (exact
+  closed forms), **TRA_bar, TSE, Lagrangian descriptors** on rigid
+  rotation, uniform strain and a uniform stream.
+* **Uniform stream**: every nonzero FTLE value is flagged as exited.
 * The NumPy and Numba backends must agree to machine precision.
 
 ## References
@@ -124,6 +223,26 @@ flows with exact answers:
 * d'Ovidio, F., Fernández, V., Hernández-García, E., López, C. (2004).
   Mixing structures in the Mediterranean Sea from finite-size Lyapunov
   exponents. *Geophys. Res. Lett.* 31, L17203.
+* Aguilar-Sanjuan, B., García-Garrido, V.J., Krajňák, V., Naik, S.,
+  Wiggins, S. (2021). LDDS: Python package for computing and visualizing
+  Lagrangian descriptors for dynamical systems. *Journal of Open Source
+  Software* 6(65), 3482. doi:10.21105/joss.03482
+* Badza, A., Mattner, T.W., Balasuriya, S. (2023). How sensitive are
+  Lagrangian coherent structures to uncertainties in data? *Physica D:
+  Nonlinear Phenomena*, 133580. doi:10.1016/j.physd.2022.133580
+* Balasuriya, S. (2020). Stochastic sensitivity: a computable Lagrangian
+  uncertainty measure for unsteady flows. *SIAM Review* 62(4), 781–816.
+  doi:10.1137/18M1222922
+* Encinas-Bartos, A.P., Aksamit, N.O., Haller, G. (2022). Quasi-objective
+  eddy visualization from sparse drifter data. *Chaos* 32.
+  doi:10.1063/5.0099859
+* Haller, G., Aksamit, N.O., Encinas-Bartos, A.P. (2021). Quasi-objective
+  coherent structure diagnostics from single trajectories. *Chaos* 31,
+  043131. doi:10.1063/5.0044151 (erratum: arXiv:2101.05903v4)
+* Mancho, A.M., Wiggins, S., Curbelo, J., Mendoza, C. (2013). Lagrangian
+  descriptors: a method for revealing phase space structures of general
+  time dependent dynamical systems. *Commun. Nonlinear Sci. Numer.
+  Simul.* 18(12), 3530–3557. doi:10.1016/j.cnsns.2013.05.002
 * Tuhtan, J.A. (2012). [Investigating Lagrangian Coherent Structures in
   Environmental Flows](https://www.academia.edu/5643321/Investigating_Lagrangian_Coherent_Structures_in_Environmental_Flows)
   — background for the original MATLAB implementation.

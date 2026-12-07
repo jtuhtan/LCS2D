@@ -118,3 +118,38 @@ recirculation boundaries and wake shear layers.
   plus `extra_tau` for FSLE.
 * PNG figures are 150 dpi; regenerate at other settings from the `.npz`
   with `lcs2d.plots.plot_result` or your own matplotlib code.
+
+## Observed tracks instead of a velocity field
+
+Drifters, tagged fish and tracked PTV particles give trajectories, not a
+field. `lcs2d tracks` computes the single-trajectory diagnostics of
+Haller, Aksamit and Encinas-Bartos (2021) for each track directly:
+
+```
+lcs2d tracks fixes.csv --columns fish,time,x,y -o out/tracks
+```
+
+The input has one row per fix (track id, time, x, y; optionally measured
+u, v as two more columns). Velocities are otherwise taken from
+second-order finite differences of the positions, so sample densely
+enough to resolve the turns: TRA-bar sums the turning angle between
+consecutive velocities and underestimates rotation when a track turns
+by much more than about 30 degrees between fixes. The output has one row
+per track with TSE (net stretching), TSE-bar (stretching strength,
+hyperbolic structures), TRA-bar (rotation, eddies: high values mark eddy
+cores) and the arclength. Interpolate the per-track values at the track
+start points (x0, y0) to map them, as Encinas-Bartos et al. (2022) do
+with drifters. These measures are quasi-objective: they approximate
+observer-independent quantities when the flow changes slowly compared to
+how fast particles accelerate along their paths; see
+[Theory](theory.md#single-trajectory-diagnostics-tse-tra).
+
+## How much can I trust the ridges?
+
+Every field has measurement error. `lcs2d s2` turns the resolution `h`
+of your data and its velocity error `v_r` into a length `S_v`: the
+standard deviation of where each particle would end up. Seeds with
+`S_v` below the size of the features you care about form the robust
+set (`--robust-length`); LCS outside it are not resolved by your data.
+For PIV, `h` is the vector spacing and `v_r` the velocity uncertainty
+(often 1 to 5% of the mean speed).

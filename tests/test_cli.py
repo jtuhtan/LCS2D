@@ -119,3 +119,52 @@ class TestPlots:
             res = LCSResult("fsle", np.arange(3.0), np.arange(2.0), values)
             plot_result(res, str(tmp_path / "r.png"))
             assert "FSLE" in res.summary()
+
+
+class TestNewDiagnostics:
+    def test_s2_with_robust_set(self, tmp_path, gyre_file):
+        out = str(tmp_path / "s2")
+        main(["s2", gyre_file, "--t", "4", "--res", "0.1", "--h", "0.02",
+              "--v-r", "0.01", "--robust-length", "0.05", "-o", out,
+              "--quiet"])
+        res = LCSResult.load_npz(out + ".npz")
+        assert res.kind == "s2"
+        assert res.extra["robust"].dtype == bool
+        assert os.path.exists(out + ".png")
+
+    def test_s2_robust_needs_scales(self, tmp_path, gyre_file):
+        with pytest.raises(SystemExit):
+            main(["s2", gyre_file, "--t", "4", "--res", "0.1",
+                  "--robust-length", "0.05", "-o", str(tmp_path / "x"),
+                  "--quiet"])
+
+    def test_ld(self, tmp_path, gyre_file):
+        out = str(tmp_path / "ld")
+        main(["ld", gyre_file, "--tau", "3", "--res", "0.1", "--p", "0.5",
+              "-o", out, "--quiet", "--no-plot"])
+        assert LCSResult.load_npz(out + ".npz").kind == "ld"
+
+    def test_traj(self, tmp_path, gyre_file):
+        out = str(tmp_path / "tr")
+        main(["traj", gyre_file, "--t", "3", "--res", "0.1", "-o", out,
+              "--quiet", "--no-plot", "--no-csv"])
+        for kind in ("tse", "tse_bar", "tra_bar"):
+            assert LCSResult.load_npz(f"{out}_{kind}.npz").kind == kind
+
+    def test_tracks(self, tmp_path):
+        t = np.linspace(0.0, 6.0, 61)
+        path = tmp_path / "tracks.csv"
+        rows = ["id,t,x,y"] + [f"a,{s},{np.cos(s)},{np.sin(s)}" for s in t]
+        path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        out = str(tmp_path / "diag")
+        main(["tracks", str(path), "-o", out, "--quiet"])
+        table = np.genfromtxt(out + ".csv", delimiter=",", names=True,
+                              dtype=None, encoding="utf-8")
+        assert abs(float(table["tra_bar"]) - 1.0) < 1e-3
+
+    def test_ftle_on_exit_nan(self, tmp_path, gyre_file):
+        out = str(tmp_path / "f")
+        main(["ftle", gyre_file, "--t", "3", "--res", "0.1", "--on-exit",
+              "nan", "-o", out, "--quiet", "--no-plot"])
+        res = LCSResult.load_npz(out + ".npz")
+        assert res.params["on_exit"] == "nan"

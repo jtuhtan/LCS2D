@@ -257,7 +257,8 @@ def _coastline(x: np.ndarray) -> np.ndarray:
     x = 9.2 km and a smaller point at x = 13.4 km."""
     def bump(x0, width):
         return np.exp(-((x - x0) / width) ** 2)
-    return 1.0 + 2.6 * bump(4.0, 0.9) - 0.6 * bump(9.2, 1.9)         + 1.2 * bump(13.4, 0.8)
+    return (1.0 + 2.6 * bump(4.0, 0.9) - 0.6 * bump(9.2, 1.9)
+            + 1.2 * bump(13.4, 0.8))
 
 
 def coastal_bay(res: float = 0.05,

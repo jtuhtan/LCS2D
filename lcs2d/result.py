@@ -10,6 +10,21 @@ import numpy as np
 __all__ = ["LCSResult"]
 
 
+_UNITS = {"ftle": "1/time", "fsle": "1/time", "tse": "1/time",
+          "tse_bar": "1/time", "tra_bar": "rad/time", "s2": "time",
+          "ld": "length, or length^p time^(1-p) for p-norm"}
+
+
+def _jsonable(obj):
+    """json.dumps fallback for NumPy scalars and arrays in params."""
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"params value of type {type(obj).__name__} "
+                    "is not JSON serializable")
+
+
 @dataclass
 class LCSResult:
     """A scalar LCS diagnostic on a regular seed grid.
@@ -17,7 +32,9 @@ class LCSResult:
     Attributes
     ----------
     kind : str
-        ``"ftle"`` or ``"fsle"``.
+        ``"ftle"``, ``"fsle"``, ``"s2"`` (stochastic sensitivity),
+        ``"ld"`` (Lagrangian descriptor), ``"tse"``, ``"tse_bar"`` or
+        ``"tra_bar"`` (single-trajectory diagnostics).
     x, y : ndarray
         Seed-grid coordinates, shapes ``(nx,)`` and ``(ny,)``.
     values : ndarray, shape (ny, nx)
@@ -40,7 +57,8 @@ class LCSResult:
         """Save to compressed ``.npz`` (arrays + JSON-encoded params)."""
         np.savez_compressed(path, kind=np.array(self.kind),
                             x=self.x, y=self.y, values=self.values,
-                            params=np.array(json.dumps(self.params)),
+                            params=np.array(json.dumps(self.params,
+                                                       default=_jsonable)),
                             **{f"extra_{k}": v for k, v in self.extra.items()})
 
     @classmethod
@@ -67,10 +85,13 @@ class LCSResult:
             f"{self.kind.upper()} field: {self.values.shape[1]} x "
             f"{self.values.shape[0]} seeds",
         ]
+        n_nan = int(np.isnan(self.values).sum())
+        if n_nan:
+            lines.append(f"blank   : {n_nan} seeds with no value (NaN)")
         if finite.size:
             lines.append(f"range   : min {finite.min():.6g}, max "
                          f"{finite.max():.6g}, mean {finite.mean():.6g}  "
-                         f"[1/time]")
+                         f"[{_UNITS.get(self.kind, '1/time')}]")
         else:
             lines.append("range   : no finite values")
         for key, val in self.params.items():

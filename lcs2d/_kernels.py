@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import numpy as np
 
+import math
+
 try:
     from numba import njit, prange
     NUMBA_AVAILABLE = True
@@ -146,3 +148,132 @@ if NUMBA_AVAILABLE:
                     tau_steps[p] = s
                     break
         return tau_steps
+
+    @njit(cache=True, parallel=True, fastmath=True)
+    def traj_diag_kernel(u, v, x0, y0, inv_dx, inv_dy,
+                         px, py, dt, n_steps, use_rk4, p_norm):
+        """Single-trajectory accumulators, one particle per thread.
+
+        Rows of the output: 0 speed at start, 1 speed at end,
+        2 sum |log(speed ratio)| (TSE-bar), 3 sum of turning angles
+        (TRA-bar), 4 arclength, 5 p-norm Lagrangian descriptor,
+        6 final x, 7 final y.
+        """
+        n = px.shape[0]
+        out = np.zeros((8, n), dtype=np.float64)
+        adt = abs(dt)
+        for q in prange(n):
+            xx = px[q]
+            yy = py[q]
+            ua, va = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy, xx, yy)
+            sa = math.sqrt(ua * ua + va * va)
+            la = abs(ua) ** p_norm + abs(va) ** p_norm
+            out[0, q] = sa
+            tse = 0.0
+            tra = 0.0
+            arc = 0.0
+            ld = 0.0
+            for _ in range(n_steps):
+                xx, yy = _step_point(u, v, x0, y0, inv_dx, inv_dy,
+                                     xx, yy, dt, use_rk4)
+                ub, vb = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
+                                          xx, yy)
+                sb = math.sqrt(ub * ub + vb * vb)
+                lb = abs(ub) ** p_norm + abs(vb) ** p_norm
+                if sa > 0.0 and sb > 0.0:
+                    tse += abs(math.log(sb / sa))
+                    c = (ua * ub + va * vb) / (sa * sb)
+                    if c > 1.0:
+                        c = 1.0
+                    elif c < -1.0:
+                        c = -1.0
+                    tra += math.acos(c)
+                arc += 0.5 * (sa + sb) * adt
+                ld += 0.5 * (la + lb) * adt
+                ua = ub
+                va = vb
+                sa = sb
+                la = lb
+            out[1, q] = sa
+            out[2, q] = tse
+            out[3, q] = tra
+            out[4, q] = arc
+            out[5, q] = ld
+            out[6, q] = xx
+            out[7, q] = yy
+        return out
+
+    @njit(cache=True, parallel=True, fastmath=True)
+    def s2_kernel(u, v, x0, y0, inv_dx, inv_dy,
+                  px, py, delta, dt, n_steps, use_rk4):
+        """Stochastic-sensitivity accumulators, one seed per thread.
+
+        Rows of the output: 0-3 the final flow-map Jacobian
+        (j11, j12, j21, j22), 4-6 the integral K of J(s)^-1 J(s)^-T
+        (k11, k12, k22), 7 = 1.0 where J(s) became singular, 8-11 the
+        final x and 12-15 the final y of the up/down/left/right
+        stencil particles.
+        """
+        n = px.shape[0]
+        out = np.zeros((16, n), dtype=np.float64)
+        adt = abs(dt)
+        inv2d = 1.0 / (2.0 * delta)
+        for q in prange(n):
+            sx = np.empty(4, dtype=np.float64)
+            sy = np.empty(4, dtype=np.float64)
+            cx = px[q]
+            cy = py[q]
+            sx[0] = cx
+            sy[0] = cy + delta  # up
+            sx[1] = cx
+            sy[1] = cy - delta  # down
+            sx[2] = cx - delta
+            sy[2] = cy          # left
+            sx[3] = cx + delta
+            sy[3] = cy          # right
+            # J(0) = I, so J^-1 J^-T = I at s = 0
+            m11 = 1.0
+            m12 = 0.0
+            m22 = 1.0
+            k11 = 0.0
+            k12 = 0.0
+            k22 = 0.0
+            a = 1.0
+            b = 0.0
+            c = 0.0
+            d = 1.0
+            singular = 0.0
+            for _ in range(n_steps):
+                for o in range(4):
+                    sx[o], sy[o] = _step_point(u, v, x0, y0, inv_dx, inv_dy,
+                                               sx[o], sy[o], dt, use_rk4)
+                a = (sx[3] - sx[2]) * inv2d
+                b = (sx[0] - sx[1]) * inv2d
+                c = (sy[3] - sy[2]) * inv2d
+                d = (sy[0] - sy[1]) * inv2d
+                det = a * d - b * c
+                if det == 0.0:
+                    singular = 1.0
+                    break
+                idet2 = 1.0 / (det * det)
+                n11 = (d * d + b * b) * idet2
+                n12 = -(c * d + a * b) * idet2
+                n22 = (a * a + c * c) * idet2
+                k11 += 0.5 * (m11 + n11) * adt
+                k12 += 0.5 * (m12 + n12) * adt
+                k22 += 0.5 * (m22 + n22) * adt
+                m11 = n11
+                m12 = n12
+                m22 = n22
+            out[0, q] = a
+            out[1, q] = b
+            out[2, q] = c
+            out[3, q] = d
+            out[4, q] = k11
+            out[5, q] = k12
+            out[6, q] = k22
+            out[7, q] = singular
+            for o in range(4):
+                out[8 + o, q] = sx[o]
+                out[12 + o, q] = sy[o]
+        return out
