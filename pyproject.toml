@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lcs2d"
 dynamic = ["version"]
-description = "Lagrangian coherent structures (FTLE, FSLE, stochastic sensitivity, Lagrangian descriptors, single-trajectory diagnostics) from steady 2D velocity fields and observed tracks"
+description = "Lagrangian coherent structures (FTLE, FSLE, stochastic sensitivity, Lagrangian descriptors, single-trajectory diagnostics) from steady and unsteady 2D velocity fields and observed tracks"
 readme = "README.md"
 authors = [{ name = "Jeffrey A. Tuhtan", email = "jtuhtan@gmail.com" }]
 license = "GPL-3.0-or-later"

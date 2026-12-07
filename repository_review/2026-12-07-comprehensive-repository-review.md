@@ -240,7 +240,7 @@ users' data (PIV, hydraulic models, tracked fish and drifters):
 | ID | Status | Evidence |
 |---|---|---|
 | LCS2D-001 | Partially resolved | every field result carries `extra["exited"]` and `params["n_exited"]`; CLI warns; `ftle_field(on_exit="nan")` / `--on-exit nan` blanks them; uniform-stream test asserts no unflagged nonzero value (`tests/test_ftle.py::TestDomainExit`). Default kept at `freeze` for 2.0 compatibility; exit-time integration still open |
-| LCS2D-002 | Open | proposed as the next release |
+| LCS2D-002 | Partially resolved (2.2.0) | `UnsteadyField`, `t0` on every diagnostic, `ftle_series`, frame loaders; exact drifting-saddle and steady-equivalence tests in `tests/test_unsteady.py`. The ferry example keeps its own engine: its unsteadiness is an analytic, causal flow that frames cannot represent at a practical size |
 | LCS2D-003 | Partially resolved | `docs/theory.md` now explains the exit flag; the delta statement itself unchanged |
 | LCS2D-004 | Resolved | `_jsonable` fallback in `lcs2d/result.py`; `TestDomainExit::test_numpy_scalar_params_save` |
 | LCS2D-005 | Resolved | README Performance states seed spacing and default-case times |
@@ -255,3 +255,4 @@ users' data (PIV, hydraulic models, tracked fish and drifters):
 | Date | Commit | Reviewer | Notes |
 |---|---|---|---|
 | 2026-12-07 | `0ed31ad` | Claude (Opus 5.5) for J. A. Tuhtan | first comprehensive review |
+| 2026-12-07 | 2.2.0 branch | Claude (Opus 5.5) for J. A. Tuhtan | LCS2D-002 partially resolved (unsteady fields) |

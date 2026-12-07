@@ -10,11 +10,12 @@ wrong.
 1. x, y coordinates of points in a plane, and
 2. the velocity components u, v at those points,
 
-for a **steady** (time-averaged or frozen) 2D flow. Units are up to you —
-if positions are in metres and velocities in m/s, FTLE/FSLE come out in
-1/s. (Time-resolved fields are not supported; computing LCS of an
-unsteady field from one frozen snapshot is a common but real
-approximation — interpret accordingly.)
+for a 2D flow, either **steady** (time-averaged or frozen) or as a
+**time series of frames** (see [Time-resolved data](#time-resolved-data-piv-recordings-model-output)).
+Units are up to you: if positions are in metres and velocities in m/s,
+FTLE/FSLE come out in 1/s. (LCS of an unsteady flow computed from one
+frozen snapshot or from the time mean are a common but real
+approximation; with the frames you no longer need it.)
 
 ## Input formats
 
@@ -153,3 +154,40 @@ standard deviation of where each particle would end up. Seeds with
 set (`--robust-length`); LCS outside it are not resolved by your data.
 For PIV, `h` is the vector spacing and `v_r` the velocity uncertainty
 (often 1 to 5% of the mean speed).
+
+## Time-resolved data (PIV recordings, model output)
+
+Give LCS2D the frames and it integrates through them, linearly in time
+between frames (bilinear in space, as always):
+
+```
+# a folder of per-frame exports (any format above, one file per frame)
+lcs2d info "piv/frame_*.txt" --frame-dt 0.01
+lcs2d ftle "piv/frame_*.txt" --frame-dt 0.01 --t 0.5 --t0 0.2 -o out/f
+
+# or one file holding the stack
+lcs2d ftle run.mat --mat-vars X,Y,U,V,T --t 0.5 -o out/f
+lcs2d ftle stack.npz --t 0.5 -o out/f    # keys x, y, t, u (nt,ny,nx), v
+```
+
+* **Frame order and time.** A glob is sorted naturally (`frame_2`
+  before `frame_10`); frame k is at `--t-start + k * --frame-dt`. Frames
+  must share one grid and be equally spaced in time (PIV recordings
+  are).
+* **Start time and window.** `--t0` sets where each integration starts
+  (default: the first frame forward, the last frame backward). A window
+  that leaves the recording is refused with an error naming both
+  intervals; `--hold-ends` instead freezes the first or last frame
+  beyond it.
+* **Moving LCS.** `lcs2d ftle-series` computes one window per start time
+  and writes a stacked `.npz`, a CSV (`t0,x,y,ftle`) and an animated GIF.
+* **Frame spacing.** Linear interpolation in time is second-order: halve
+  the frame spacing and the time-interpolation error drops about
+  fourfold. Frames that are far apart compared to how fast the flow
+  changes blur the moving structures, exactly as a coarse grid blurs
+  fine ones.
+* **Memory.** The whole stack is held in memory as float64:
+  `2 x 8 bytes x nx x ny x nt`. A 200 x 200 PIV field with 1,000 frames
+  needs 640 MB; subsample in time if needed.
+* **Masks** may change from frame to frame (NaN = no flow in that frame),
+  e.g. a shore that wets and dries.

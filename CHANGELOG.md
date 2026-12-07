@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.2.0 (2026-12-07)
+
+**Unsteady (time-resolved) fields**, closing the main gap of the
+2026-12-07 review (LCS2D-002):
+
+* `UnsteadyField(x, y, t, u, v)`: frames on one regular grid, equally
+  spaced in time, sampled bilinearly in space and linearly in time;
+  per-frame NaN masks; `frame(k)`, `at(t)`, `mean()`, `save`,
+  `from_frames`; `time_bounds="raise"` (default) refuses windows beyond
+  the recording, `"hold"` freezes the end frames.
+* Every diagnostic (`advect`, `ftle_field`, `fsle_field`,
+  `stochastic_sensitivity_field`, `lagrangian_descriptor_field`,
+  `trajectory_diagnostics_field`) takes a start time `t0` and accepts
+  either field type; CLI `--t0`.
+* `ftle_series` / `lcs2d ftle-series`: sliding FTLE windows, written as
+  a stacked `.npz`, a `t0,x,y,ftle` CSV and an animated GIF
+  (`plots.plot_series`).
+* Loading: `.npz` with a `t` axis, `.mat` with a fifth (time) variable
+  and 3D stacks (time on any axis), and `load_frames` / `--frame-dt` for
+  a folder of per-frame files in any supported format (natural sort).
+* `unsteady_double_gyre` / `lcs2d gyre --unsteady`: the time-periodic
+  double gyre of Shadden et al. (2005) as frames;
+  `examples/make_unsteady_gyre_animation.py` and
+  `docs/img/unsteady_gyre_lcs.gif`.
+* One set of compiled kernels serves steady and unsteady fields (a
+  steady field is a one-frame stack); steady results and speed are
+  unchanged.
+* `Trajectories.t` starts at `t0` (0 for steady fields, as before).
+* Selftest: exact trajectories of a drifting saddle given as frames.
+
 ## 2.1.0 (2026-12-07)
 
 New diagnostics, each from recent literature and checked against flows

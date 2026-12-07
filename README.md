@@ -1,8 +1,8 @@
 # LCS2D
 
 **Fast Lagrangian coherent structures (FTLE, FSLE, stochastic sensitivity,
-Lagrangian descriptors and single-trajectory diagnostics) from steady 2D
-velocity fields and observed tracks, in Python.**
+Lagrangian descriptors and single-trajectory diagnostics) from steady and
+time-resolved 2D velocity fields and observed tracks, in Python.**
 
 ![Streamlines, particles and FTLE around a cape and a bay: the baseline forms, then a ferry crosses from east to west and its wake reshapes the LCS](docs/img/coastal_ferry.gif)
 
@@ -14,8 +14,9 @@ bay gyre. Top: streamlines with particles drifting along them. Regenerate it
 with `python examples/make_ferry_animation.py`; see
 [the coastal example](#showcase-a-coastal-cape-and-bay) below.*
 
-LCS2D takes a two-dimensional steady velocity field — from a hydraulic or CFD
-model, PIV measurements, or an analytic test case — and computes the standard
+LCS2D takes a two-dimensional velocity field, steady or as a time series of
+frames (new in 2.2), from a hydraulic or CFD model, PIV measurements, or an
+analytic test case, and computes the standard
 diagnostics used to find **Lagrangian coherent structures (LCS)**: the hidden
 skeleton of transport barriers and mixing regions in a flow.
 
@@ -35,6 +36,11 @@ skeleton of transport barriers and mixing regions in a flow.
   Encinas-Bartos, Aksamit and Haller (2022), as fields *and* for observed
   tracks (drifters, tagged fish, PTV) with no velocity field at all
 * **Particle advection** — bulk trajectory computation and export
+* **Unsteady fields** (new in 2.2) — time-resolved frames (PIV recordings,
+  model output) interpolated linearly in time; every diagnostic above takes
+  a start time `t0`, and `ftle_series` / `lcs2d ftle-series` computes
+  sliding windows. Frames load from a `.npz` or `.mat` stack or from a
+  folder of per-frame files
 
 Everything runs from the command line, writes plain `.npz` / `.csv` / `.png`
 outputs, and is also usable as a Python library.
@@ -86,6 +92,12 @@ lcs2d traj gyre.npz --t 10 -o out/traj      # _tse, _tse_bar, _tra_bar
 
 # 7. observed tracks (CSV of id,t,x,y fixes): one row of TSE/TRA per track
 lcs2d tracks fish_tracks.csv --columns fish,time,x,y -o out/tracks
+
+# 8. new in 2.2: time-resolved fields
+lcs2d gyre --unsteady -o ugyre.npz            # Shadden et al. (2005) gyre
+lcs2d ftle ugyre.npz --t 15 --t0 5 -o out/uftle
+lcs2d ftle-series ugyre.npz --t 15 --t0-start 0 --t0-end 10 --t0-step 0.5 -o out/series
+lcs2d ftle "piv/frame_*.txt" --frame-dt 0.01 --t 0.5 -o out/piv   # PIV export
 ```
 
 Each command prints a summary and writes `<out>.npz` (arrays), `<out>.csv`
@@ -158,6 +170,12 @@ trusted to that precision.
 
 ![Forward FTLE, Lagrangian descriptor, trajectory rotation average and stochastic sensitivity of the coastal cape-and-bay field](docs/img/coastal_diagnostics.png)
 
+**Unsteady flow.** The time-periodic double gyre of Shadden et al. (2005),
+given as frames like a PIV recording, shows the folded ridges that no steady
+field produces: [`docs/img/unsteady_gyre_lcs.gif`](docs/img/unsteady_gyre_lcs.gif),
+one period of 15-unit forward (magenta) and backward (light blue) FTLE windows,
+from `python examples/make_unsteady_gyre_animation.py`.
+
 The double gyre stays the reference test case: `lcs2d gyre`,
 `examples/run_double_gyre.sh` and `examples/make_ftle_animation.py` (its
 [FTLE formation GIF](docs/img/ftle_formation.gif)) are unchanged, and the
@@ -166,6 +184,7 @@ selftest and benchmarks still use it.
 ## Library use
 
 ```python
+import numpy as np
 import lcs2d
 
 field  = lcs2d.double_gyre()                 # or lcs2d.coastal_bay(),
@@ -177,6 +196,10 @@ safe = lcs2d.robust_set(s2, length=0.05)     # boolean mask of trustworthy seeds
 ld   = lcs2d.lagrangian_descriptor_field(field, tau=10.0)
 diag = lcs2d.trajectory_diagnostics_field(field, t=10.0)  # "tse", "tse_bar", "tra_bar"
 per_track = lcs2d.track_diagnostics(t, x, y, track_id=ids)  # observed tracks
+
+flow = lcs2d.load_frames("piv/frame_*.txt", frame_dt=0.01)  # UnsteadyField
+fwd  = lcs2d.ftle_field(flow, t=0.5, t0=0.2)  # forward window [0.2, 0.7]
+ser  = lcs2d.ftle_series(flow, t=0.5, t0s=np.arange(0.0, 1.0, 0.05))
 ```
 
 Seeds whose particles reach the domain edge freeze there, so their values
@@ -225,7 +248,7 @@ tests.
 |---|---|
 | [Quickstart](docs/quickstart.md) | Install, first FTLE field, reading the outputs |
 | [Using your own data](docs/your_own_data.md) | Input formats, parameter choice, troubleshooting |
-| [Theory & numerics](docs/theory.md) | FTLE/FSLE, stochastic sensitivity, Lagrangian descriptors, TSE/TRA, the auxiliary-grid method, integrator, references |
+| [Theory & numerics](docs/theory.md) | FTLE/FSLE, stochastic sensitivity, Lagrangian descriptors, TSE/TRA, unsteady fields, the auxiliary-grid method, integrator, references |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 | [Migrating from MATLAB](docs/migration_from_matlab.md) | Script-by-script mapping, numerical differences |
 
@@ -243,8 +266,10 @@ pytest
 ```
 
 The suite checks the engine against flows with exact analytic answers
-(uniform strain, rigid rotation, uniform stream: FTLE, FSLE, S2, TSE,
-TRA-bar and both Lagrangian descriptors), verifies the double-gyre ridge, and
+(uniform strain, rigid rotation, uniform stream, a drifting saddle given as
+frames: FTLE, FSLE, S2, TSE, TRA-bar and both Lagrangian descriptors),
+checks second-order convergence of the time interpolation, verifies that a
+steady field given as frames reproduces the steady results, and
 enforces agreement between the NumPy and Numba backends to near machine
 precision.
 
@@ -252,4 +277,4 @@ precision.
 
 GPL-3.0-or-later, © Jeffrey A. Tuhtan (jtuhtan@gmail.com).
 The original MATLAB implementation dates to 2013; the Python engine is
-version 2.1.
+version 2.2.

@@ -2,15 +2,25 @@
 
 When Numba is installed (``pip install lcs2d[fast]``) these kernels are
 compiled to parallel machine code and used automatically.  Every kernel
-has a pure-NumPy twin (in :mod:`lcs2d.advect` / :mod:`lcs2d.fsle`); the
-test suite enforces agreement between the two backends, so Numba is a
-speed-up, never a requirement.
+has a pure-NumPy twin (in :mod:`lcs2d.advect`, :mod:`lcs2d.fsle`,
+:mod:`lcs2d.trajectory`, :mod:`lcs2d.sensitivity`); the test suite
+enforces agreement between the two backends, so Numba is a speed-up,
+never a requirement.
 
 The kernels compile with ``fastmath=True`` (fused multiply-add and
 instruction reordering, measured ~12% faster).  Positions may therefore
 differ from the NumPy backend at the last-few-ulp level (~1e-14 for the
-double-gyre benchmark) - orders of magnitude below the RK4 truncation
+double-gyre benchmark), orders of magnitude below the RK4 truncation
 error, and bounded by the parity tests.
+
+**Fields are frame stacks.**  Every kernel takes the velocity as arrays
+of shape ``(nt, ny, nx)`` plus the time of the first frame ``t_first``
+and the inverse frame spacing ``inv_fdt``.  A steady field is a stack of
+one frame (``nt == 1``): time is then ignored and the arithmetic is
+exactly that of the steady sampler.  With ``nt > 1`` the velocity is
+bilinear in space and linear in time between frames; times beyond the
+recording are clamped to the first or last frame (the caller decides
+beforehand whether that is allowed).
 
 The bilinear sampler treats any point outside the grid as having zero
 velocity: particles that leave the domain freeze in place.  NaN input
@@ -20,9 +30,9 @@ masked regions behave the same way.
 
 from __future__ import annotations
 
-import numpy as np
-
 import math
+
+import numpy as np
 
 try:
     from numba import njit, prange
@@ -35,8 +45,9 @@ __all__ = ["NUMBA_AVAILABLE"]
 if NUMBA_AVAILABLE:
 
     @njit(cache=True, inline="always", fastmath=True)
-    def _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy, px, py):
-        ny, nx = u.shape
+    def _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                         px, py, t):
+        nt, ny, nx = u.shape
         gx = (px - x0) * inv_dx
         gy = (py - y0) * inv_dy
         if gx < 0.0 or gy < 0.0 or gx > nx - 1.0 or gy > ny - 1.0:
@@ -53,46 +64,76 @@ if NUMBA_AVAILABLE:
         w10 = fx * (1.0 - fy)
         w01 = (1.0 - fx) * fy
         w11 = fx * fy
-        us = (w00 * u[j, i] + w10 * u[j, i + 1]
-              + w01 * u[j + 1, i] + w11 * u[j + 1, i + 1])
-        vs = (w00 * v[j, i] + w10 * v[j, i + 1]
-              + w01 * v[j + 1, i] + w11 * v[j + 1, i + 1])
+        k = 0
+        if nt > 1:
+            ft = (t - t_first) * inv_fdt
+            if ft < 0.0:
+                ft = 0.0
+            elif ft > nt - 1.0:
+                ft = nt - 1.0
+            k = int(ft)
+            if k > nt - 2:
+                k = nt - 2
+        us = (w00 * u[k, j, i] + w10 * u[k, j, i + 1]
+              + w01 * u[k, j + 1, i] + w11 * u[k, j + 1, i + 1])
+        vs = (w00 * v[k, j, i] + w10 * v[k, j, i + 1]
+              + w01 * v[k, j + 1, i] + w11 * v[k, j + 1, i + 1])
+        if nt > 1:
+            a = ft - k
+            k += 1
+            us1 = (w00 * u[k, j, i] + w10 * u[k, j, i + 1]
+                   + w01 * u[k, j + 1, i] + w11 * u[k, j + 1, i + 1])
+            vs1 = (w00 * v[k, j, i] + w10 * v[k, j, i + 1]
+                   + w01 * v[k, j + 1, i] + w11 * v[k, j + 1, i + 1])
+            us = us + a * (us1 - us)
+            vs = vs + a * (vs1 - vs)
         return us, vs
 
     @njit(cache=True, inline="always", fastmath=True)
-    def _step_point(u, v, x0, y0, inv_dx, inv_dy, px, py, dt, use_rk4):
+    def _step_point(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                    px, py, t, dt, use_rk4):
         if use_rk4:
-            k1u, k1v = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy, px, py)
+            th = t + 0.5 * dt
+            k1u, k1v = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
+                                        t_first, inv_fdt, px, py, t)
             k2u, k2v = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
-                                        px + 0.5 * dt * k1u, py + 0.5 * dt * k1v)
+                                        t_first, inv_fdt,
+                                        px + 0.5 * dt * k1u,
+                                        py + 0.5 * dt * k1v, th)
             k3u, k3v = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
-                                        px + 0.5 * dt * k2u, py + 0.5 * dt * k2v)
+                                        t_first, inv_fdt,
+                                        px + 0.5 * dt * k2u,
+                                        py + 0.5 * dt * k2v, th)
             k4u, k4v = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
-                                        px + dt * k3u, py + dt * k3v)
+                                        t_first, inv_fdt,
+                                        px + dt * k3u, py + dt * k3v,
+                                        t + dt)
             return (px + dt * (k1u + 2.0 * (k2u + k3u) + k4u) / 6.0,
                     py + dt * (k1v + 2.0 * (k2v + k3v) + k4v) / 6.0)
-        su, sv = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy, px, py)
+        su, sv = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
+                                  t_first, inv_fdt, px, py, t)
         return px + dt * su, py + dt * sv
 
     @njit(cache=True, parallel=True, fastmath=True)
-    def advect_final_kernel(u, v, x0, y0, inv_dx, inv_dy,
-                            px, py, dt, n_steps, use_rk4):
+    def advect_final_kernel(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                            px, py, t0, dt, n_steps, use_rk4):
         n = px.shape[0]
         out_x = np.empty(n, dtype=np.float64)
         out_y = np.empty(n, dtype=np.float64)
         for p in prange(n):
             xx = px[p]
             yy = py[p]
-            for _ in range(n_steps):
+            for s in range(n_steps):
                 xx, yy = _step_point(u, v, x0, y0, inv_dx, inv_dy,
-                                     xx, yy, dt, use_rk4)
+                                     t_first, inv_fdt, xx, yy,
+                                     t0 + s * dt, dt, use_rk4)
             out_x[p] = xx
             out_y[p] = yy
         return out_x, out_y
 
     @njit(cache=True, parallel=True, fastmath=True)
-    def advect_record_kernel(u, v, x0, y0, inv_dx, inv_dy,
-                             px, py, dt, n_steps, save_every, use_rk4):
+    def advect_record_kernel(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                             px, py, t0, dt, n_steps, save_every, use_rk4):
         n = px.shape[0]
         n_saved = n_steps // save_every + 1
         if n_steps % save_every != 0:
@@ -107,7 +148,8 @@ if NUMBA_AVAILABLE:
             k = 1
             for s in range(1, n_steps + 1):
                 xx, yy = _step_point(u, v, x0, y0, inv_dx, inv_dy,
-                                     xx, yy, dt, use_rk4)
+                                     t_first, inv_fdt, xx, yy,
+                                     t0 + (s - 1) * dt, dt, use_rk4)
                 if s % save_every == 0 or s == n_steps:
                     tx[k, p] = xx
                     ty[k, p] = yy
@@ -115,8 +157,8 @@ if NUMBA_AVAILABLE:
         return tx, ty
 
     @njit(cache=True, parallel=True, fastmath=True)
-    def fsle_kernel(u, v, x0, y0, inv_dx, inv_dy,
-                    px, py, delta, df, dt, max_steps, use_rk4):
+    def fsle_kernel(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                    px, py, delta, df, t0, dt, max_steps, use_rk4):
         n = px.shape[0]
         tau_steps = np.zeros(n, dtype=np.int64)  # 0 means "never separated"
         df2 = df * df
@@ -134,12 +176,15 @@ if NUMBA_AVAILABLE:
             ox[3] = cx + delta
             oy[3] = cy          # right
             for s in range(1, max_steps + 1):
+                ts = t0 + (s - 1) * dt
                 cx, cy = _step_point(u, v, x0, y0, inv_dx, inv_dy,
-                                     cx, cy, dt, use_rk4)
+                                     t_first, inv_fdt, cx, cy, ts, dt,
+                                     use_rk4)
                 crossed = False
                 for o in range(4):
                     ox[o], oy[o] = _step_point(u, v, x0, y0, inv_dx, inv_dy,
-                                               ox[o], oy[o], dt, use_rk4)
+                                               t_first, inv_fdt, ox[o],
+                                               oy[o], ts, dt, use_rk4)
                     ddx = ox[o] - cx
                     ddy = oy[o] - cy
                     if ddx * ddx + ddy * ddy >= df2:
@@ -150,8 +195,8 @@ if NUMBA_AVAILABLE:
         return tau_steps
 
     @njit(cache=True, parallel=True, fastmath=True)
-    def traj_diag_kernel(u, v, x0, y0, inv_dx, inv_dy,
-                         px, py, dt, n_steps, use_rk4, p_norm):
+    def traj_diag_kernel(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                         px, py, t0, dt, n_steps, use_rk4, p_norm):
         """Single-trajectory accumulators, one particle per thread.
 
         Rows of the output: 0 speed at start, 1 speed at end,
@@ -165,7 +210,8 @@ if NUMBA_AVAILABLE:
         for q in prange(n):
             xx = px[q]
             yy = py[q]
-            ua, va = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy, xx, yy)
+            ua, va = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
+                                      t_first, inv_fdt, xx, yy, t0)
             sa = math.sqrt(ua * ua + va * va)
             la = abs(ua) ** p_norm + abs(va) ** p_norm
             out[0, q] = sa
@@ -173,11 +219,13 @@ if NUMBA_AVAILABLE:
             tra = 0.0
             arc = 0.0
             ld = 0.0
-            for _ in range(n_steps):
+            for s in range(n_steps):
                 xx, yy = _step_point(u, v, x0, y0, inv_dx, inv_dy,
-                                     xx, yy, dt, use_rk4)
+                                     t_first, inv_fdt, xx, yy,
+                                     t0 + s * dt, dt, use_rk4)
                 ub, vb = _sample_uv_point(u, v, x0, y0, inv_dx, inv_dy,
-                                          xx, yy)
+                                          t_first, inv_fdt, xx, yy,
+                                          t0 + (s + 1) * dt)
                 sb = math.sqrt(ub * ub + vb * vb)
                 lb = abs(ub) ** p_norm + abs(vb) ** p_norm
                 if sa > 0.0 and sb > 0.0:
@@ -204,8 +252,8 @@ if NUMBA_AVAILABLE:
         return out
 
     @njit(cache=True, parallel=True, fastmath=True)
-    def s2_kernel(u, v, x0, y0, inv_dx, inv_dy,
-                  px, py, delta, dt, n_steps, use_rk4):
+    def s2_kernel(u, v, x0, y0, inv_dx, inv_dy, t_first, inv_fdt,
+                  px, py, delta, t0, dt, n_steps, use_rk4):
         """Stochastic-sensitivity accumulators, one seed per thread.
 
         Rows of the output: 0-3 the final flow-map Jacobian
@@ -243,10 +291,12 @@ if NUMBA_AVAILABLE:
             c = 0.0
             d = 1.0
             singular = 0.0
-            for _ in range(n_steps):
+            for s in range(n_steps):
+                ts = t0 + s * dt
                 for o in range(4):
                     sx[o], sy[o] = _step_point(u, v, x0, y0, inv_dx, inv_dy,
-                                               sx[o], sy[o], dt, use_rk4)
+                                               t_first, inv_fdt, sx[o],
+                                               sy[o], ts, dt, use_rk4)
                 a = (sx[3] - sx[2]) * inv2d
                 b = (sx[0] - sx[1]) * inv2d
                 c = (sy[3] - sy[2]) * inv2d

@@ -24,7 +24,8 @@ from __future__ import annotations
 import numpy as np
 
 from . import _kernels
-from .advect import _check_dt, _field_args, _step_numpy, resolve_backend
+from .advect import (_check_dt, _field_args, _start_time, _step_numpy,
+                     resolve_backend)
 from .fields import VelocityField
 from .ftle import seed_grid
 from .result import LCSResult
@@ -32,7 +33,8 @@ from .result import LCSResult
 __all__ = ["fsle_field"]
 
 
-def _fsle_tau_steps_numpy(field, cx, cy, delta, df, dt, max_steps, use_rk4):
+def _fsle_tau_steps_numpy(field, cx, cy, delta, df, t0, dt, max_steps,
+                          use_rk4):
     """NumPy twin of the Numba FSLE kernel: first-crossing step per seed."""
     args = _field_args(field)
     n = cx.size
@@ -44,7 +46,8 @@ def _fsle_tau_steps_numpy(field, cx, cy, delta, df, dt, max_steps, use_rk4):
     df2 = df * df
     for s in range(1, max_steps + 1):
         flat_x, flat_y = _step_numpy(*args, px[:, active].ravel(),
-                                     py[:, active].ravel(), dt, use_rk4)
+                                     py[:, active].ravel(),
+                                     t0 + (s - 1) * dt, dt, use_rk4)
         px[:, active] = flat_x.reshape(5, active.size)
         py[:, active] = flat_y.reshape(5, active.size)
         sep2 = ((px[1:, active] - px[0, active]) ** 2
@@ -65,13 +68,14 @@ def fsle_field(field: VelocityField,
                alpha: float = 2.0,
                margin: float = 0.0,
                integrator: str = "rk4",
-               backend: str = "auto") -> LCSResult:
+               backend: str = "auto",
+               t0: float | None = None) -> LCSResult:
     """Compute an FSLE field over a uniform seed grid.
 
     Parameters
     ----------
-    field : VelocityField
-        The (steady) velocity field.
+    field : VelocityField or UnsteadyField
+        The velocity field.
     t_max : float
         Longest time to wait for the separation threshold.  Negative
         values integrate backward in time (attracting structures).
@@ -90,6 +94,10 @@ def fsle_field(field: VelocityField,
         Inset of the seed grid from the domain edge.
     integrator : {"rk4", "euler"}
     backend : {"auto", "numpy", "numba"}
+    t0 : float, optional
+        Start time (unsteady fields; default the first frame for
+        forward and the last for backward integration).  Ignored for
+        steady fields apart from being recorded.
 
     Returns
     -------
@@ -119,6 +127,7 @@ def fsle_field(field: VelocityField,
     dt = _check_dt(dt, field)
     max_steps = max(1, int(round(abs(t_max) / dt)))
     sdt = np.copysign(dt, t_max)
+    t0 = _start_time(field, t0, max_steps * sdt)
 
     mx, my = np.meshgrid(sx, sy)
     cx = np.ascontiguousarray(mx.ravel())
@@ -127,9 +136,10 @@ def fsle_field(field: VelocityField,
 
     if backend == "numba":
         tau_steps = _kernels.fsle_kernel(*_field_args(field), cx, cy,
-                                         delta, df, sdt, max_steps, use_rk4)
+                                         delta, df, t0, sdt, max_steps,
+                                         use_rk4)
     else:
-        tau_steps = _fsle_tau_steps_numpy(field, cx, cy, delta, df, sdt,
+        tau_steps = _fsle_tau_steps_numpy(field, cx, cy, delta, df, t0, sdt,
                                           max_steps, use_rk4)
 
     tau = np.full(cx.size, np.nan)
@@ -143,6 +153,8 @@ def fsle_field(field: VelocityField,
               "direction": "forward (repelling LCS)" if t_max > 0
                            else "backward (attracting LCS)",
               "n_never_separated": int((~crossed).sum())}
+    if not field.is_steady:
+        params["t0"] = t0
     shape = (sy.size, sx.size)
     return LCSResult(kind="fsle", x=sx, y=sy,
                      values=lam.reshape(shape), params=params,

@@ -47,7 +47,7 @@ def test_no_flow_through_the_coast(coast):
     slope = np.gradient(yc, xs)
     norm = np.hypot(1.0, slope)
     px, py = xs - 0.2 * slope / norm, yc + 0.2 / norm
-    u, v = _sample_uv_numpy(*_field_args(coast), px, py)
+    u, v = _sample_uv_numpy(*_field_args(coast), px, py, 0.0)
     normal = np.abs(v - slope * u) / norm
     along = np.abs(u + slope * v) / norm
     assert normal.max() < 0.25 * along.max()

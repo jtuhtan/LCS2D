@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from lcs2d import NUMBA_AVAILABLE, VelocityField, advect
-from lcs2d.advect import _sample_uv_numpy
+from lcs2d.advect import _field_args, _sample_uv_numpy
 
 
 def make_field(fu, fv, xlim=(-1.0, 1.0), ylim=(-1.0, 1.0), n=101,
@@ -26,8 +26,7 @@ class TestSampling:
         rng = np.random.default_rng(0)
         px = rng.uniform(-0.99, 0.99, 500)
         py = rng.uniform(-0.99, 0.99, 500)
-        us, vs = _sample_uv_numpy(field.u, field.v, field.x[0], field.y[0],
-                                  1.0 / field.dx, 1.0 / field.dy, px, py)
+        us, vs = _sample_uv_numpy(*_field_args(field), px, py, 0.0)
         np.testing.assert_allclose(us, 2.0 * px - py + 0.5, atol=1e-12)
         np.testing.assert_allclose(vs, px + 3.0 * py, atol=1e-12)
 
@@ -36,8 +35,7 @@ class TestSampling:
                            lambda x, y: np.ones_like(x))
         px = np.array([-5.0, 5.0, 0.0])
         py = np.array([0.0, 0.0, 5.0])
-        us, vs = _sample_uv_numpy(field.u, field.v, field.x[0], field.y[0],
-                                  1.0 / field.dx, 1.0 / field.dy, px, py)
+        us, vs = _sample_uv_numpy(*_field_args(field), px, py, 0.0)
         assert us.tolist() == [0.0, 0.0, 0.0]
         assert vs.tolist() == [0.0, 0.0, 0.0]
 
