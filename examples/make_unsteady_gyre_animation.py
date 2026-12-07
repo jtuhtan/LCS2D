@@ -35,24 +35,28 @@ LIGHT_BLUE = np.array([0x4D, 0xBE, 0xD2]) / 255
 
 
 def normalise(stack: np.ndarray) -> np.ndarray:
-    lo, hi = np.percentile(stack, [50.0, 99.7])
-    return np.clip((stack - lo) / (hi - lo), 0.0, 1.0) ** 1.5
+    # seeds whose particles hit the walls are blanked (NaN) and left dark
+    lo, hi = np.nanpercentile(stack, [55.0, 99.5])
+    out = np.clip((stack - lo) / (hi - lo), 0.0, 1.0) ** 0.8
+    return np.nan_to_num(out, nan=0.0)
 
 
 def main() -> None:
     field = lcs2d.unsteady_double_gyre(nx=301, ny=151, t_end=40.0,
                                        frame_dt=0.2)
     print(field.summary(), flush=True)
-    fwd = lcs2d.ftle_series(field, t=T, t0s=T0S, res=RES)
+    fwd = lcs2d.ftle_series(field, t=T, t0s=T0S, res=RES, on_exit="nan")
     print("forward done", flush=True)
-    bwd = lcs2d.ftle_series(field, t=-T, t0s=T0S, res=RES)
+    bwd = lcs2d.ftle_series(field, t=-T, t0s=T0S, res=RES, on_exit="nan")
     print("backward done", flush=True)
     f = normalise(fwd.values)[..., None]
     b = normalise(bwd.values)[..., None]
     rgb = PAGE * (1.0 - np.maximum(f, b)) + MAGENTA * f + LIGHT_BLUE * b
     rgb = np.clip(rgb, 0.0, 1.0)[:, ::-1]  # y up
-    frames = [Image.fromarray((255 * im).astype(np.uint8))
-              for im in rgb]
+    # 1.5x for legibility, 48 colours to keep the GIF near 2.5 MB
+    frames = [Image.fromarray((255 * im).astype(np.uint8)).resize(
+        (600, 300), Image.LANCZOS).quantize(
+        colors=48, method=Image.Quantize.MEDIANCUT) for im in rgb]
     os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
     frames[0].save(OUT, save_all=True, append_images=frames[1:],
                    duration=100, loop=0, optimize=True)
