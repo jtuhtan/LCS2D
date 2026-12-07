@@ -1,7 +1,8 @@
 # LCS2D
 
-**Fast Lagrangian coherent structures (FTLE / FSLE) from steady 2D velocity
-fields — in Python.**
+**Fast Lagrangian coherent structures (FTLE, FSLE, stochastic sensitivity,
+Lagrangian descriptors and single-trajectory diagnostics) from steady 2D
+velocity fields and observed tracks, in Python.**
 
 ![Streamlines, particles and FTLE around a cape and a bay: the baseline forms, then a ferry crosses from east to west and its wake reshapes the LCS](docs/img/coastal_ferry.gif)
 
@@ -21,6 +22,18 @@ skeleton of transport barriers and mixing regions in a flow.
 * **FTLE** — finite-time Lyapunov exponent fields, forward in time
   (repelling structures) and backward (attracting structures)
 * **FSLE** — finite-size Lyapunov exponent fields, with separation times
+* **Stochastic sensitivity S2** (new in 2.1) — how uncertain each
+  particle's final position is under velocity noise, with the robust sets
+  of Badza, Mattner and Balasuriya (2023): the regions whose LCS you can
+  trust given your data's resolution and error
+* **Lagrangian descriptors** (new in 2.1) — arclength and p-norm forms,
+  forward, backward or both (Mancho et al. 2013; Aguilar-Sanjuan et
+  al. 2021)
+* **Single-trajectory diagnostics** (new in 2.1) — the quasi-objective
+  trajectory stretching exponent (TSE, TSE-bar) and trajectory rotation
+  average (TRA-bar) of Haller, Aksamit and Encinas-Bartos (2021) and
+  Encinas-Bartos, Aksamit and Haller (2022), as fields *and* for observed
+  tracks (drifters, tagged fish, PTV) with no velocity field at all
 * **Particle advection** — bulk trajectory computation and export
 
 Everything runs from the command line, writes plain `.npz` / `.csv` / `.png`
@@ -65,6 +78,14 @@ lcs2d fsle gyre.npz --t-max 40 -o out/fsle
 
 # 5. advect a particle grid and keep the trajectories
 lcs2d advect gyre.npz --t 10 --res 0.05 --save-every 10 -o out/traj
+
+# 6. new in 2.1: uncertainty, descriptors, single-trajectory fields
+lcs2d s2 gyre.npz --t 10 --h 0.005 --v-r 0.01 --robust-length 0.05 -o out/s2
+lcs2d ld gyre.npz --tau 10 -o out/ld
+lcs2d traj gyre.npz --t 10 -o out/traj      # _tse, _tse_bar, _tra_bar
+
+# 7. observed tracks (CSV of id,t,x,y fixes): one row of TSE/TRA per track
+lcs2d tracks fish_tracks.csv --columns fish,time,x,y -o out/tracks
 ```
 
 Each command prints a summary and writes `<out>.npz` (arrays), `<out>.csv`
@@ -127,6 +148,16 @@ The steady flow on its own is in
 [`docs/img/coastal_bay.png`](docs/img/coastal_bay.png) (streamlines and the
 finished LCS).
 
+**Four views of the same flow** (`python examples/make_diagnostics_figure.py`,
+about 30 s with Numba): (a) forward FTLE, (b) the arclength Lagrangian
+descriptor, (c) the trajectory rotation average, whose bright cores are the
+three eddies, and (d) the stochastic-sensitivity length S_v for a 1 cm/s
+velocity error, with the robust set (S_v < 0.5 km, inside the magenta line)
+that leaves out the stretching separatrices where the FTLE ridges cannot be
+trusted to that precision.
+
+![Forward FTLE, Lagrangian descriptor, trajectory rotation average and stochastic sensitivity of the coastal cape-and-bay field](docs/img/coastal_diagnostics.png)
+
 The double gyre stays the reference test case: `lcs2d gyre`,
 `examples/run_double_gyre.sh` and `examples/make_ftle_animation.py` (its
 [FTLE formation GIF](docs/img/ftle_formation.gif)) are unchanged, and the
@@ -140,7 +171,17 @@ import lcs2d
 field  = lcs2d.double_gyre()                 # or lcs2d.coastal_bay(),
                                              # or lcs2d.load_field("my.csv")
 result = lcs2d.ftle_field(field, t=10.0)     # LCSResult: .x, .y, .values
+
+s2   = lcs2d.stochastic_sensitivity_field(field, t=10.0, h=0.005, v_r=0.01)
+safe = lcs2d.robust_set(s2, length=0.05)     # boolean mask of trustworthy seeds
+ld   = lcs2d.lagrangian_descriptor_field(field, tau=10.0)
+diag = lcs2d.trajectory_diagnostics_field(field, t=10.0)  # "tse", "tse_bar", "tra_bar"
+per_track = lcs2d.track_diagnostics(t, x, y, track_id=ids)  # observed tracks
 ```
+
+Seeds whose particles reach the domain edge freeze there, so their values
+describe the boundary rather than the flow; every result flags them in
+`extra["exited"]`, and `ftle_field(..., on_exit="nan")` blanks them.
 
 ## Performance
 
@@ -170,7 +211,10 @@ samples per step (RK4) where the legacy code did 1 (Euler).
 The table pins the time step for a like-for-like comparison; the *default*
 FTLE pipeline additionally exploits RK4's accuracy to take one-grid-cell
 steps (verified to ~10⁻⁴ against a 4×-finer step), which lands the full
-double-gyre FTLE at **~0.14 s (Numba)** or **~5 s (NumPy)** end to end.
+double-gyre FTLE at **~0.14 s (Numba)** or **~5 s (NumPy)** end to end at
+the benchmark's 0.02 seed spacing (5,151 seeds). The library default seeds
+every velocity-grid node (0.005 spacing, 80,601 seeds, 16× more), which
+took ~2 s with Numba and ~2.5 min with NumPy on the same laptop.
 The kernels compile with fused multiply-add (`fastmath`); the NumPy and
 Numba backends agree to ~10⁻¹³ in particle positions, enforced by the
 tests.
@@ -181,7 +225,8 @@ tests.
 |---|---|
 | [Quickstart](docs/quickstart.md) | Install, first FTLE field, reading the outputs |
 | [Using your own data](docs/your_own_data.md) | Input formats, parameter choice, troubleshooting |
-| [Theory & numerics](docs/theory.md) | FTLE/FSLE definitions, the auxiliary-grid method, integrator, references |
+| [Theory & numerics](docs/theory.md) | FTLE/FSLE, stochastic sensitivity, Lagrangian descriptors, TSE/TRA, the auxiliary-grid method, integrator, references |
+| [Changelog](CHANGELOG.md) | What changed in each version |
 | [Migrating from MATLAB](docs/migration_from_matlab.md) | Script-by-script mapping, numerical differences |
 
 For background on the original method and its application to environmental
@@ -198,7 +243,8 @@ pytest
 ```
 
 The suite checks the engine against flows with exact analytic answers
-(uniform strain, rigid rotation), verifies the double-gyre ridge, and
+(uniform strain, rigid rotation, uniform stream: FTLE, FSLE, S2, TSE,
+TRA-bar and both Lagrangian descriptors), verifies the double-gyre ridge, and
 enforces agreement between the NumPy and Numba backends to near machine
 precision.
 
@@ -206,4 +252,4 @@ precision.
 
 GPL-3.0-or-later, © Jeffrey A. Tuhtan (jtuhtan@gmail.com).
 The original MATLAB implementation dates to 2013; the Python engine is
-version 2.0.
+version 2.1.

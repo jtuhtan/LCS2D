@@ -131,6 +131,39 @@ def _field_args(field: VelocityField):
             1.0 / field.dx, 1.0 / field.dy)
 
 
+def _outside(field: VelocityField, px: np.ndarray, py: np.ndarray):
+    """True where a position lies outside the field's grid (where the
+    sampler returns zero velocity and particles freeze)."""
+    xmin, xmax, ymin, ymax = field.extent
+    return (px < xmin) | (px > xmax) | (py < ymin) | (py > ymax)
+
+
+def _exited(field: VelocityField, px: np.ndarray, py: np.ndarray,
+            dt: float, t: float) -> np.ndarray:
+    """True for final positions whose particle reached the domain edge.
+
+    That is: outside the grid, or within one step's reach
+    (``max_speed * dt``) of an edge while the flow there carries it
+    outward (in the direction of integration).  The second test
+    catches particles whose last Runge-Kutta stages sampled the zero
+    velocity outside and stalled just inside the edge; particles
+    sliding along a wall (no outward velocity) are not flagged.
+    """
+    px = np.asarray(px, dtype=np.float64)
+    py = np.asarray(py, dtype=np.float64)
+    gone = _outside(field, px, py)
+    reach = field.max_speed() * abs(dt)
+    xmin, xmax, ymin, ymax = field.extent
+    us, vs = _sample_uv_numpy(*_field_args(field), px, py)
+    sign = 1.0 if t > 0 else -1.0
+    us, vs = sign * us, sign * vs
+    near = (((px - xmin <= reach) & (us < 0.0))
+            | ((xmax - px <= reach) & (us > 0.0))
+            | ((py - ymin <= reach) & (vs < 0.0))
+            | ((ymax - py <= reach) & (vs > 0.0)))
+    return gone | near
+
+
 def _check_dt(dt: float | None, field: VelocityField,
               safety: float = 0.5) -> float:
     """Validate a time-step magnitude, defaulting to ``field.cfl_dt()``."""

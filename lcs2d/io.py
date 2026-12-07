@@ -37,7 +37,7 @@ import numpy as np
 
 from .fields import VelocityField
 
-__all__ = ["load_field"]
+__all__ = ["load_field", "load_tracks"]
 
 _TEXT_EXTS = (".csv", ".txt", ".dat", ".xyz")
 
@@ -166,3 +166,73 @@ def load_field(path: str,
         return _load_mat(path, mat_vars, grid_res, name)
     raise ValueError(f"unrecognized field file type {ext!r} "
                      "(expected .npz, .csv, .txt, .dat, .xyz or .mat)")
+
+
+def load_tracks(path: str, columns="id,t,x,y") -> dict:
+    """Read observed tracks from a CSV/text table, in long format.
+
+    One row per fix.  ``columns`` names the id, time, x, y (and
+    optionally u, v) columns, either by header name or by 0-based
+    column number, as a comma-separated string or a sequence.  Track
+    ids may be text (``fish_07``) or numbers.  Comma, semicolon, tab
+    or whitespace separated files are accepted; lines starting with
+    ``#`` are skipped.
+
+    Returns
+    -------
+    dict
+        ``track_id, t, x, y`` (and ``u, v`` when named), ready for
+        :func:`lcs2d.track_diagnostics`.
+    """
+    import csv
+
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"track file not found: {path}")
+    if isinstance(columns, str):
+        columns = [c.strip() for c in columns.split(",")]
+    columns = list(columns)
+    if len(columns) not in (4, 6):
+        raise ValueError("columns must name id,t,x,y or id,t,x,y,u,v")
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        lines = [ln for ln in fh if ln.strip() and not ln.lstrip().startswith("#")]
+    if not lines:
+        raise ValueError(f"{path}: no data rows")
+    try:
+        dialect = csv.Sniffer().sniff(lines[0], delimiters=",;	 ")
+        rows = list(csv.reader(lines, dialect))
+    except csv.Error:
+        rows = [ln.split() for ln in lines]
+    rows = [[c.strip() for c in r if c.strip() != ""] for r in rows]
+
+    def numeric(cell):
+        try:
+            float(cell)
+            return True
+        except ValueError:
+            return False
+
+    header = None
+    if not all(numeric(c) for c in rows[0][1:]):
+        header, rows = rows[0], rows[1:]
+    index = []
+    for c in columns:
+        if c.isdigit():
+            index.append(int(c))
+        elif header is not None and c in header:
+            index.append(header.index(c))
+        else:
+            raise KeyError(f"{path}: column {c!r} not found; header is "
+                           f"{header}. Name columns with --columns")
+    width = max(index) + 1
+    rows = [r for r in rows if len(r) >= width]
+    if not rows:
+        raise ValueError(f"{path}: no rows with {width} columns")
+    keys = ["track_id", "t", "x", "y", "u", "v"][:len(columns)]
+    out = {}
+    for key, k in zip(keys, index):
+        cells = [r[k] for r in rows]
+        if key == "track_id":
+            out[key] = np.array(cells)
+        else:
+            out[key] = np.array([float(c) for c in cells])
+    return out

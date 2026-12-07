@@ -115,3 +115,38 @@ class TestSeedGrid:
     def test_bad_parameters_rejected(self, kw):
         with pytest.raises(ValueError):
             ftle_field(saddle_field(), t=1.0, **kw)
+
+
+class TestDomainExit:
+    """Particles that reach the edge freeze; their seeds are flagged."""
+
+    @staticmethod
+    def stream():
+        x = np.linspace(0.0, 1.0, 51)
+        return VelocityField(x, x, np.ones((51, 51)), np.zeros((51, 51)))
+
+    def test_every_spurious_value_is_flagged(self):
+        # the exact FTLE of a uniform stream is 0 everywhere
+        res = ftle_field(self.stream(), t=0.3, res=0.05, backend="numpy")
+        assert res.params["n_exited"] > 0
+        assert np.abs(res.values[~res.extra["exited"]]).max() < 1e-9
+
+    def test_on_exit_nan_blanks_them(self):
+        res = ftle_field(self.stream(), t=0.3, res=0.05, backend="numpy",
+                         on_exit="nan")
+        assert np.isnan(res.values).sum() == res.params["n_exited"]
+        assert np.nanmax(np.abs(res.values)) < 1e-9
+
+    def test_interior_seeds_not_flagged(self):
+        res = ftle_field(saddle_field(), t=1.0, dt=0.01, res=0.1,
+                         margin=0.55, backend="numpy")
+        assert res.params["n_exited"] == 0
+
+    def test_bad_policy(self):
+        with pytest.raises(ValueError):
+            ftle_field(saddle_field(), t=1.0, on_exit="ignore")
+
+    def test_numpy_scalar_params_save(self, tmp_path):
+        res = ftle_field(saddle_field(), t=np.float32(1.0), res=0.5,
+                         backend="numpy")
+        res.save_npz(str(tmp_path / "r.npz"))

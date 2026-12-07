@@ -1,12 +1,12 @@
 cff-version: 1.2.0
 message: "If you use LCS2D in your research, please cite it as below."
-title: "LCS2D: Lagrangian coherent structures from steady 2D velocity fields"
+title: "LCS2D: Lagrangian coherent structures from steady 2D velocity fields and observed tracks"
 authors:
   - family-names: Tuhtan
     given-names: Jeffrey A.
     email: jtuhtan@gmail.com
-version: 2.0.0
-date-released: 2026-07-18
+version: 2.1.0
+date-released: 2026-12-07
 url: "https://github.com/jtuhtan/LCS2D"
 license: GPL-3.0-or-later
 keywords:
@@ -15,3 +15,6 @@ keywords:
   - FSLE
   - environmental flows
   - particle advection
+  - stochastic sensitivity
+  - Lagrangian descriptors
+  - trajectory rotation average

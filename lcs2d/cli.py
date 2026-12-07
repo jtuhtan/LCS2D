@@ -9,6 +9,10 @@ A typical first session::
     lcs2d coast -o coast.npz          # ... or the coastal cape-and-bay field
     lcs2d ftle gyre.npz --t 10 -o out/ftle_fwd
     lcs2d fsle gyre.npz --t-max 40 -o out/fsle
+    lcs2d s2 gyre.npz --t 10 -o out/s2         # stochastic sensitivity
+    lcs2d ld gyre.npz --tau 10 -o out/ld       # Lagrangian descriptor
+    lcs2d traj gyre.npz --t 10 -o out/traj     # TSE-bar / TRA-bar fields
+    lcs2d tracks tracks.csv -o out/tracks      # TSE / TRA of observed tracks
     lcs2d selftest                    # verify the install end to end
 """
 
@@ -29,6 +33,9 @@ from .fsle import fsle_field
 from .ftle import ftle_field
 from .io import load_field
 from .result import LCSResult
+from .sensitivity import robust_set, stochastic_sensitivity_field
+from .trajectory import (lagrangian_descriptor_field, track_diagnostics,
+                         trajectory_diagnostics_field)
 
 
 # ---------------------------------------------------------------------------
@@ -60,24 +67,37 @@ def _load(args) -> VelocityField:
     return field
 
 
-def _save_result(args, result: LCSResult) -> None:
-    _ensure_parent(args.out)
+def _save_result(args, result: LCSResult, out: str | None = None) -> None:
+    out = out or args.out
+    _ensure_parent(out)
     written = []
-    result.save_npz(args.out + ".npz")
-    written.append(args.out + ".npz")
+    result.save_npz(out + ".npz")
+    written.append(out + ".npz")
     if not args.no_csv:
-        result.save_csv(args.out + ".csv")
-        written.append(args.out + ".csv")
+        result.save_csv(out + ".csv")
+        written.append(out + ".csv")
     if not args.no_plot:
         from .plots import plot_result
-        plot_result(result, args.out + ".png", cmap=args.cmap)
-        written.append(args.out + ".png")
+        plot_result(result, out + ".png", cmap=args.cmap)
+        written.append(out + ".png")
     _say(args, "")
     _say(args, result.summary())
+    _note_exited(args, result)
     _say(args, "")
     _say(args, "written:")
     for path in written:
         _say(args, f"  {path}")
+
+
+def _note_exited(args, result: LCSResult) -> None:
+    n = result.params.get("n_exited", 0)
+    if n:
+        frac = n / result.values.size
+        _say(args, f"note: {n} seeds ({frac:.1%}) had a particle reach the "
+                   f"domain edge, where particles freeze; their values "
+                   f"describe the boundary, not the flow (flagged in "
+                   f"extra_exited of the .npz; use --margin to keep seeds "
+                   f"inside, or --on-exit nan for FTLE to blank them)")
 
 
 def _add_field_arg(p: argparse.ArgumentParser) -> None:
@@ -169,7 +189,8 @@ def cmd_ftle(args) -> None:
     tic = time.perf_counter()
     result = ftle_field(field, t=t, dt=args.dt, res=args.res,
                         delta=args.delta, margin=args.margin,
-                        integrator=args.integrator, backend=args.backend)
+                        integrator=args.integrator, backend=args.backend,
+                        on_exit=args.on_exit)
     toc = time.perf_counter() - tic
     n_seeds = result.values.size
     _say(args, f"FTLE: {n_seeds} seeds x 5 particles advected in "
@@ -194,6 +215,86 @@ def cmd_fsle(args) -> None:
                    f"threshold within t_max (lambda set to 0 there — "
                    f"increase --t-max to probe them)")
     _save_result(args, result)
+
+
+def cmd_s2(args) -> None:
+    field = _load(args)
+    t = -abs(args.t) if args.backward else args.t
+    tic = time.perf_counter()
+    result = stochastic_sensitivity_field(
+        field, t=t, dt=args.dt, res=args.res, delta=args.delta,
+        margin=args.margin, h=args.h, v_r=args.v_r,
+        integrator=args.integrator, backend=args.backend)
+    toc = time.perf_counter() - tic
+    _say(args, f"S2: {result.values.size} seeds x 5 particles in "
+               f"{toc:.2f} s ({resolve_backend(args.backend)} backend)")
+    if args.robust_length is not None:
+        if args.h is None:
+            sys.exit("error: --robust-length needs --h and --v-r")
+        mask = robust_set(result, args.robust_length)
+        result.extra["robust"] = mask
+        _say(args, f"robust set (S_v < {args.robust_length:g}): "
+                   f"{mask.mean():.1%} of seeds")
+    _save_result(args, result)
+
+
+def cmd_ld(args) -> None:
+    field = _load(args)
+    tic = time.perf_counter()
+    result = lagrangian_descriptor_field(
+        field, tau=args.tau, p=args.p, direction=args.direction,
+        dt=args.dt, res=args.res, margin=args.margin,
+        integrator=args.integrator, backend=args.backend)
+    toc = time.perf_counter() - tic
+    _say(args, f"LD: {result.values.size} seeds in {toc:.2f} s "
+               f"({resolve_backend(args.backend)} backend)")
+    _save_result(args, result)
+
+
+def cmd_traj(args) -> None:
+    field = _load(args)
+    t = -abs(args.t) if args.backward else args.t
+    tic = time.perf_counter()
+    results = trajectory_diagnostics_field(
+        field, t=t, dt=args.dt, res=args.res, margin=args.margin,
+        integrator=args.integrator, backend=args.backend)
+    toc = time.perf_counter() - tic
+    _say(args, f"TSE / TSE-bar / TRA-bar: {results['tse'].values.size} "
+               f"seeds in {toc:.2f} s "
+               f"({resolve_backend(args.backend)} backend)")
+    for kind, result in results.items():
+        _save_result(args, result, out=f"{args.out}_{kind}")
+
+
+def cmd_tracks(args) -> None:
+    from .io import load_tracks
+    try:
+        cols = load_tracks(args.tracks, columns=args.columns)
+    except Exception as exc:
+        sys.exit(f"error loading {args.tracks}: {exc}")
+    diag = track_diagnostics(**cols)
+    n_tracks = diag["id"].size
+    _say(args, f"{n_tracks} tracks, {int(diag['n'].sum())} samples")
+    keys = ("id", "n", "t0", "t1", "x0", "y0", "x1", "y1", "tse",
+            "tse_bar", "tra_bar", "arclength", "mean_speed")
+    _ensure_parent(args.out)
+    path = args.out + ".csv"
+    ids = diag["id"]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(",".join(keys) + "\n")
+        for k in range(n_tracks):
+            row = [str(ids[k])] + [f"{diag[key][k]:.10g}" for key in keys[1:]]
+            fh.write(",".join(row) + "\n")
+    ok = np.isfinite(diag["tra_bar"])
+    if ok.any():
+        _say(args, f"TRA-bar  : median {np.median(diag['tra_bar'][ok]):.4g} "
+                   f"rad/time")
+        _say(args, f"TSE-bar  : median "
+                   f"{np.median(diag['tse_bar'][ok]):.4g} 1/time")
+    if (~ok).any():
+        _say(args, f"note: {int((~ok).sum())} tracks too short (< 3 fixes) "
+                   f"or with repeated time stamps: left blank")
+    _say(args, f"written:\n  {path}")
 
 
 def cmd_advect(args) -> None:
@@ -272,6 +373,24 @@ def cmd_selftest(args) -> None:
     check("FSLE matches analytic saddle-flow value", err < 0.05,
           f"median relative error {err:.2e}")
 
+    # 5) stochastic sensitivity on the saddle: S2 = (e^{2aT} - 1) / (2a)
+    res = stochastic_sensitivity_field(saddle, t=1.0, dt=0.01, res=0.1,
+                                       margin=0.55, backend="numpy")
+    exact = (np.exp(2.0 * a) - 1.0) / (2.0 * a)
+    err = np.abs(res.values - exact).max() / exact
+    check("stochastic sensitivity matches analytic saddle value",
+          err < 1e-4, f"max relative error {err:.2e}")
+
+    # 6) rigid rotation: TRA-bar = angular speed, TSE-bar = 0
+    rot = VelocityField(x, y, -my, mx, name="rotation")
+    diag = trajectory_diagnostics_field(rot, t=3.0, dt=0.01, res=0.1,
+                                        margin=0.35, backend="numpy")
+    ring = np.hypot(*np.meshgrid(diag["tra_bar"].x,
+                                 diag["tra_bar"].y)) > 0.05
+    err = np.abs(diag["tra_bar"].values[ring] - 1.0).max()
+    check("TRA-bar equals the angular speed of a rigid rotation",
+          err < 1e-6, f"max abs error {err:.2e}")
+
     print()
     if failures:
         sys.exit(f"selftest FAILED: {', '.join(failures)}")
@@ -285,8 +404,10 @@ def cmd_selftest(args) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lcs2d",
-        description="Lagrangian coherent structures (FTLE / FSLE) from "
-                    "steady 2D velocity fields.",
+        description="Lagrangian coherent structures (FTLE, FSLE, "
+                    "stochastic sensitivity, Lagrangian descriptors, "
+                    "single-trajectory diagnostics) from steady 2D "
+                    "velocity fields and observed tracks.",
         epilog="Start with: lcs2d gyre -o gyre.npz && "
                "lcs2d ftle gyre.npz --t 10 -o ftle_out")
     parser.add_argument("--version", action="version",
@@ -334,6 +455,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="integrate backward in time (attracting LCS)")
     p.add_argument("--delta", type=float, default=None,
                    help="auxiliary-particle offset (default: res/100)")
+    p.add_argument("--on-exit", choices=("freeze", "nan"), default="freeze",
+                   help="seeds whose particles reach the domain edge: keep "
+                        "their (boundary-dominated) values, or blank them "
+                        "(default: %(default)s)")
     _add_common_lcs_args(p)
     p.set_defaults(func=cmd_ftle)
 
@@ -350,6 +475,66 @@ def build_parser() -> argparse.ArgumentParser:
                    help="initial separation d0 (default: res/2)")
     _add_common_lcs_args(p)
     p.set_defaults(func=cmd_fsle)
+
+    p = sub.add_parser("s2",
+                       help="compute the stochastic sensitivity S2 "
+                            "(uncertainty of final position)")
+    _add_field_arg(p)
+    p.add_argument("--t", type=float, required=True,
+                   help="integration time (negative = backward)")
+    p.add_argument("--backward", action="store_true",
+                   help="integrate backward in time")
+    p.add_argument("--delta", type=float, default=None,
+                   help="auxiliary-particle offset (default: res/100)")
+    p.add_argument("--h", type=float, default=None,
+                   help="spatial resolution of the data, for the length "
+                        "scale S_v = sqrt(h v_r S2)")
+    p.add_argument("--v-r", type=float, default=None,
+                   help="velocity-uncertainty scale of the data")
+    p.add_argument("--robust-length", type=float, default=None,
+                   help="also store the robust set S_v < L (needs --h, "
+                        "--v-r)")
+    _add_common_lcs_args(p)
+    p.set_defaults(func=cmd_s2)
+
+    p = sub.add_parser("ld", help="compute a Lagrangian descriptor field")
+    _add_field_arg(p)
+    p.add_argument("--tau", type=float, required=True,
+                   help="length of each integration window")
+    p.add_argument("--p", type=float, default=None,
+                   help="p-norm exponent in (0, 1]; omit for the "
+                        "arclength descriptor")
+    p.add_argument("--direction", choices=("both", "forward", "backward"),
+                   default="both",
+                   help="integration window(s) (default: %(default)s)")
+    _add_common_lcs_args(p)
+    p.set_defaults(func=cmd_ld)
+
+    p = sub.add_parser("traj",
+                       help="compute single-trajectory TSE, TSE-bar and "
+                            "TRA-bar fields")
+    _add_field_arg(p)
+    p.add_argument("--t", type=float, required=True,
+                   help="integration time (negative = backward)")
+    p.add_argument("--backward", action="store_true",
+                   help="integrate backward in time")
+    _add_common_lcs_args(p)
+    p.set_defaults(func=cmd_traj)
+
+    p = sub.add_parser("tracks",
+                       help="TSE / TSE-bar / TRA-bar of observed tracks "
+                            "(drifters, tagged fish, PTV)")
+    p.add_argument("tracks",
+                   help="CSV/text table of fixes with columns id,t,x,y "
+                        "(optionally u,v)")
+    p.add_argument("--columns", default="id,t,x,y",
+                   help="comma-separated column names (or 0-based "
+                        "numbers) for id,t,x,y[,u,v] "
+                        "(default: %(default)s)")
+    p.add_argument("-o", "--out", default="tracks_diag",
+                   help="output prefix; writes <out>.csv "
+                        "(default: %(default)s)")
+    p.set_defaults(func=cmd_tracks)
 
     p = sub.add_parser("advect",
                        help="advect a particle grid and save trajectories")

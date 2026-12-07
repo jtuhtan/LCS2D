@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .advect import _check_dt, advect
+from .advect import _check_dt, _exited, advect
 from .fields import VelocityField
 from .result import LCSResult
 
@@ -81,7 +81,8 @@ def ftle_field(field: VelocityField,
                delta: float | None = None,
                margin: float = 0.0,
                integrator: str = "rk4",
-               backend: str = "auto") -> LCSResult:
+               backend: str = "auto",
+               on_exit: str = "freeze") -> LCSResult:
     """Compute an FTLE field over a uniform seed grid.
 
     Parameters
@@ -106,6 +107,15 @@ def ftle_field(field: VelocityField,
         Inset of the seed grid from the domain edge.
     integrator : {"rk4", "euler"}
     backend : {"auto", "numpy", "numba"}
+    on_exit : {"freeze", "nan"}
+        What to report for seeds whose stencil left the domain.  Such
+        particles freeze at the edge (zero velocity outside the grid),
+        so their Jacobian measures the boundary, not the flow: a
+        uniform stream through the domain, whose exact FTLE is zero,
+        shows spurious values far above the true ridges there.
+        ``"freeze"`` (default, as in 2.0) keeps those values;
+        ``"nan"`` blanks them.  Either way ``extra["exited"]`` flags
+        them and ``params["n_exited"]`` counts them.
 
     Returns
     -------
@@ -113,6 +123,9 @@ def ftle_field(field: VelocityField,
         ``values[j, i]`` is the FTLE at seed ``(x[i], y[j])`` in units
         of 1/time.
     """
+    if on_exit not in ("freeze", "nan"):
+        raise ValueError(f"unknown on_exit {on_exit!r}; "
+                         "expected 'freeze' or 'nan'")
     if res is None:
         res = max(field.dx, field.dy)
     sx, sy = seed_grid(field, res=res, margin=margin)  # validates res
@@ -155,10 +168,17 @@ def ftle_field(field: VelocityField,
     ok = lam_max > 0.0
     sigma[ok] = np.log(lam_max[ok]) / (2.0 * abs(t))
 
-    params = {"t": t, "dt": dt,
+    exited = _exited(field, ex, ey, dt, t).reshape(5, n).any(axis=0)
+    if on_exit == "nan":
+        sigma[exited] = np.nan
+
+    params = {"t": float(t), "dt": dt,
               "res": res, "delta": delta, "margin": margin,
               "integrator": integrator,
               "direction": "forward (repelling LCS)" if t > 0
-                           else "backward (attracting LCS)"}
+                           else "backward (attracting LCS)",
+              "on_exit": on_exit, "n_exited": int(exited.sum())}
+    shape = (sy.size, sx.size)
     return LCSResult(kind="ftle", x=sx, y=sy,
-                     values=sigma.reshape(sy.size, sx.size), params=params)
+                     values=sigma.reshape(shape), params=params,
+                     extra={"exited": exited.reshape(shape)})

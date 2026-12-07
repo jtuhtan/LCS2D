@@ -235,6 +235,21 @@ users' data (PIV, hydraulic models, tracked fish and drifters):
 4. LCS2D-002 (unsteady fields) as its own release.
 5. LCS2D-007, LCS2D-008, LCS2D-009 (lint gate), LCS2D-010.
 
+## Remediation status (version 2.1.0, same branch)
+
+| ID | Status | Evidence |
+|---|---|---|
+| LCS2D-001 | Partially resolved | every field result carries `extra["exited"]` and `params["n_exited"]`; CLI warns; `ftle_field(on_exit="nan")` / `--on-exit nan` blanks them; uniform-stream test asserts no unflagged nonzero value (`tests/test_ftle.py::TestDomainExit`). Default kept at `freeze` for 2.0 compatibility; exit-time integration still open |
+| LCS2D-002 | Open | proposed as the next release |
+| LCS2D-003 | Partially resolved | `docs/theory.md` now explains the exit flag; the delta statement itself unchanged |
+| LCS2D-004 | Resolved | `_jsonable` fallback in `lcs2d/result.py`; `TestDomainExit::test_numpy_scalar_params_save` |
+| LCS2D-005 | Resolved | README Performance states seed spacing and default-case times |
+| LCS2D-006 | Resolved | version 2.1.0 in `__init__.py` and CITATION.cff; CHANGELOG.md added |
+| LCS2D-007 | Open | |
+| LCS2D-008 | Open | |
+| LCS2D-009 | Partially resolved | the malformed continuation in `lcs2d/fields.py` fixed; no lint gate yet |
+| LCS2D-010 | Accepted risk | library keeps lower-bound dependencies |
+
 ## Review history
 
 | Date | Commit | Reviewer | Notes |
